@@ -1014,7 +1014,8 @@ impl GatewayState {
         folder_path: &Path,
         suggested_domain: Option<&str>,
     ) -> Result<String> {
-        let resolved = crate::canonicalize_clean(folder_path).unwrap_or_else(|_| folder_path.to_path_buf());
+        let resolved =
+            crate::canonicalize_clean(folder_path).unwrap_or_else(|_| folder_path.to_path_buf());
         if !resolved.exists() {
             return Err(anyhow!("Directory not found: {}", resolved.display()));
         }
@@ -2159,7 +2160,8 @@ async fn handle_api_request(
                 json!({ "error": "Directory path is required" }),
             );
         };
-        let resolved = crate::canonicalize_clean(raw_path).unwrap_or_else(|_| PathBuf::from(raw_path));
+        let resolved =
+            crate::canonicalize_clean(raw_path).unwrap_or_else(|_| PathBuf::from(raw_path));
         let cfg_path = resolved.join(".hostmagic.json");
         if !cfg_path.exists() {
             return json_response(

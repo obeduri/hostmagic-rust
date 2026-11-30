@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] - 2026-11-30
+
+### Changed
+- **Dependency Updates:** Upgraded `dirs` to `7.0`, `rand` to `0.10` (migrating `port.rs` to `rand::RngExt`), `sha2` to `0.11`, and refreshed transitive dependencies (`sysinfo`, `webbrowser`, `zune-core`).
+
+### Fixed
+- **Formatting & Windows Path Handling:** Applied `cargo fmt` across workspace files updated for Windows `canonicalize_clean` verbatim `\\?\` path stripping so all cross-platform CI checks pass cleanly.
+
 ## [1.3.1] - 2026-11-30
 
 ### Changed
