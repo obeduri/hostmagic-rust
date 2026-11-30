@@ -281,3 +281,38 @@ fn ide_catalog_and_autostart_formatting_cover_all_targets() {
     assert!(desktop.contains("X-GNOME-Autostart-enabled=true"));
     assert!(desktop.contains("Hostmagic Gateway"));
 }
+
+#[test]
+fn windows_autostart_registry_query_matches_system_without_console_spawns() {
+    let mut std_cmd = std::process::Command::new("echo");
+    let _ = hostmagic_core::hide_command_window(&mut std_cmd);
+    let mut async_cmd = tokio::process::Command::new("echo");
+    let _ = hostmagic_core::hide_tokio_command_window(&mut async_cmd);
+
+    #[cfg(target_os = "windows")]
+    {
+        use hostmagic_core::autostart::{is_autostart_enabled, windows_hkcu_value_exists};
+
+        assert!(!windows_hkcu_value_exists(
+            r"Software\Hostmagic\NonExistentSubkey_Test",
+            "Hostmagic"
+        ));
+        assert!(!windows_hkcu_value_exists(
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            "HostmagicNonExistentTestValue_98765"
+        ));
+
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "Hostmagic",
+        ]);
+        hostmagic_core::hide_command_window(&mut cmd);
+        let reg_exists = cmd.output().is_ok_and(|o| {
+            o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Hostmagic")
+        });
+        assert_eq!(is_autostart_enabled(), reg_exists);
+    }
+}

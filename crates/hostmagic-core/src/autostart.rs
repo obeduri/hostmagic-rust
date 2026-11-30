@@ -118,22 +118,52 @@ fn current_platform_name() -> &'static str {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn encode_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Queries `HKCU\<subkey>\<value_name>` in-process via the Win32 Registry API
+/// so periodic status polling never spawns `reg.exe` or flashes console windows.
+#[cfg(target_os = "windows")]
+pub fn windows_hkcu_value_exists(subkey: &str, value_name: &str) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+
+    let subkey_w = encode_wide_nul(subkey);
+    let value_w = encode_wide_nul(value_name);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let open_status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if open_status != ERROR_SUCCESS {
+        return false;
+    }
+
+    let query_status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            value_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    query_status == ERROR_SUCCESS
+}
+
 pub fn is_autostart_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
-        if let Ok(out) = Command::new("reg")
-            .args([
-                "query",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "Hostmagic",
-            ])
-            .output()
-            && out.status.success()
-        {
-            return String::from_utf8_lossy(&out.stdout).contains("Hostmagic");
-        }
-        false
+        windows_hkcu_value_exists(
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            "Hostmagic",
+        )
     }
 
     #[cfg(target_os = "macos")]
@@ -186,20 +216,20 @@ pub fn enable_autostart() -> Result<(), String> {
             )
         };
 
-        let status = Command::new("reg")
-            .args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "Hostmagic",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &reg_value,
-                "/f",
-            ])
-            .status()
-            .map_err(|e| e.to_string())?;
+        let mut reg_cmd = Command::new("reg");
+        reg_cmd.args([
+            "add",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "Hostmagic",
+            "/t",
+            "REG_SZ",
+            "/d",
+            &reg_value,
+            "/f",
+        ]);
+        crate::hide_command_window(&mut reg_cmd);
+        let status = reg_cmd.status().map_err(|e| e.to_string())?;
         if status.success() {
             Ok(())
         } else {
@@ -254,15 +284,16 @@ pub fn disable_autostart() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         let reg_dir = get_registry_dir();
-        let _ = Command::new("reg")
-            .args([
-                "delete",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "Hostmagic",
-                "/f",
-            ])
-            .status();
+        let mut reg_cmd = Command::new("reg");
+        reg_cmd.args([
+            "delete",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "Hostmagic",
+            "/f",
+        ]);
+        crate::hide_command_window(&mut reg_cmd);
+        let _ = reg_cmd.status();
         let vbs = reg_dir.join("autostart.vbs");
         if vbs.exists() {
             let _ = fs::remove_file(vbs);

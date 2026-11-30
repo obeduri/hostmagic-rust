@@ -27,10 +27,10 @@ pub fn get_process_name(pid: u32) -> Option<String> {
 
     #[cfg(target_os = "windows")]
     {
-        if let Ok(out) = StdCommand::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output()
-        {
+        let mut cmd = StdCommand::new("tasklist");
+        cmd.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
+        crate::hide_command_window(&mut cmd);
+        if let Ok(out) = cmd.output() {
             let txt = String::from_utf8_lossy(&out.stdout);
             let trimmed = txt.trim();
             if !trimmed.is_empty()
@@ -161,12 +161,10 @@ pub async fn terminate_process(pid: u32) {
 
     #[cfg(target_os = "windows")]
     {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .await;
+        let mut kill_cmd = Command::new("taskkill");
+        kill_cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
+        crate::hide_tokio_command_window(&mut kill_cmd);
+        let _ = kill_cmd.status().await;
 
         let start = tokio::time::Instant::now();
         while is_process_alive(pid) && start.elapsed().as_millis() < 1500 {
@@ -174,15 +172,14 @@ pub async fn terminate_process(pid: u32) {
         }
 
         if is_process_alive(pid) {
-            let _ = Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    &format!("Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue"),
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status()
-                .await;
+            let mut ps_cmd = Command::new("powershell");
+            ps_cmd.args([
+                "-NoProfile",
+                "-Command",
+                &format!("Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue"),
+            ]);
+            crate::hide_tokio_command_window(&mut ps_cmd);
+            let _ = ps_cmd.status().await;
         }
     }
 

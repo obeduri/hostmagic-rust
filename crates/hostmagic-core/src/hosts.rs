@@ -297,7 +297,7 @@ async fn write_hosts_elevated(
 
     let ps1_esc = temp_ps1.to_string_lossy().replace('\'', "''");
     let ps_cmd = format!(
-        "try {{ $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{ps1_esc}') -Verb RunAs -Wait -PassThru; exit $proc.ExitCode }} catch {{ exit 1223 }}"
+        "try {{ $proc = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{ps1_esc}') -Verb RunAs -Wait -PassThru; exit $proc.ExitCode }} catch {{ exit 1223 }}"
     );
 
     let mut cmd = Command::new("powershell.exe");
@@ -308,8 +308,7 @@ async fn write_hosts_elevated(
         "-Command",
         &ps_cmd,
     ]);
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::hide_tokio_command_window(&mut cmd);
 
     let output = cmd.output().await;
     let _ = fs::remove_file(&temp_ps1);

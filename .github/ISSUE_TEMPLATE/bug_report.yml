@@ -37,7 +37,7 @@ body:
     attributes:
       label: Hostmagic Version
       description: Output of `hm --version` or shown in About Hostmagic
-      placeholder: "1.2.0"
+      placeholder: "1.2.1"
     validations:
       required: true
   - type: textarea

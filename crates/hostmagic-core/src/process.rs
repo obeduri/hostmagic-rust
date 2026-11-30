@@ -291,11 +291,7 @@ impl ProcessManager {
         let mut cmd = if cfg!(windows) {
             let mut c = Command::new("cmd.exe");
             c.args(["/C", &info.service.command]);
-            #[cfg(windows)]
-            {
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                c.creation_flags(CREATE_NO_WINDOW);
-            }
+            crate::hide_tokio_command_window(&mut c);
             c
         } else {
             let mut c = Command::new("sh");

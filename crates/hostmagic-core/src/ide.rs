@@ -521,6 +521,7 @@ fn mac_app_names(ide_id: &str) -> &'static [&'static str] {
     }
 }
 
+#[cfg(not(windows))]
 fn spawn_detached(bin: &Path, args: &[&str]) -> std::io::Result<()> {
     Command::new(bin)
         .args(args)
@@ -529,6 +530,14 @@ fn spawn_detached(bin: &Path, args: &[&str]) -> std::io::Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn spawn_windows_start(bin: &Path, folder_str: &str) -> bool {
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/c", "start", "", &bin.to_string_lossy(), folder_str]);
+    crate::hide_command_window(&mut cmd);
+    cmd.spawn().is_ok()
 }
 
 fn launch_terminal_session(folder_path: &Path, cli_command: Option<&str>) -> LaunchResult {
@@ -817,14 +826,10 @@ pub fn launch_ide(ide_id: &str, folder_path: &Path) -> LaunchResult {
 
     for cmd_name in ide.commands {
         if let Some(found) = find_executable_in_path(cmd_name) {
-            let launched = if cfg!(windows) {
-                Command::new("cmd.exe")
-                    .args(["/c", "start", "", &found.to_string_lossy(), &folder_str])
-                    .spawn()
-                    .is_ok()
-            } else {
-                spawn_detached(&found, &[&folder_str]).is_ok()
-            };
+            #[cfg(windows)]
+            let launched = spawn_windows_start(&found, &folder_str);
+            #[cfg(not(windows))]
+            let launched = spawn_detached(&found, &[&folder_str]).is_ok();
             if launched {
                 return LaunchResult {
                     success: true,
@@ -840,12 +845,7 @@ pub fn launch_ide(ide_id: &str, folder_path: &Path) -> LaunchResult {
     #[cfg(target_os = "windows")]
     {
         for win_path in windows_known_paths(ide.id) {
-            if win_path.exists()
-                && Command::new("cmd.exe")
-                    .args(["/c", "start", "", &win_path.to_string_lossy(), &folder_str])
-                    .spawn()
-                    .is_ok()
-            {
+            if win_path.exists() && spawn_windows_start(&win_path, &folder_str) {
                 return LaunchResult {
                     success: true,
                     ide: ide.id.to_string(),
@@ -858,10 +858,7 @@ pub fn launch_ide(ide_id: &str, folder_path: &Path) -> LaunchResult {
 
         if ide.category == IdeCategory::Jetbrains
             && let Some(tb) = find_jetbrains_toolbox_binary(ide.id)
-            && Command::new("cmd.exe")
-                .args(["/c", "start", "", &tb.to_string_lossy(), &folder_str])
-                .spawn()
-                .is_ok()
+            && spawn_windows_start(&tb, &folder_str)
         {
             return LaunchResult {
                 success: true,

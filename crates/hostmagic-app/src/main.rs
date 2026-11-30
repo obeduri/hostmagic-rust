@@ -58,8 +58,6 @@ fn notify_existing_instance(domain: Option<&str>) -> bool {
 fn register_windows_url_scheme_if_needed() {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if let Ok(exe) = std::env::current_exe() {
             let exe_str = exe.to_string_lossy().to_string();
             let cmd_val = format!("\"{exe_str}\" \"%1\"");
@@ -99,10 +97,10 @@ fn register_windows_url_scheme_if_needed() {
                     "/f",
                 ],
             ] {
-                let _ = std::process::Command::new("reg")
-                    .args(args)
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output();
+                let mut cmd = std::process::Command::new("reg");
+                cmd.args(args);
+                hostmagic_core::hide_command_window(&mut cmd);
+                let _ = cmd.output();
             }
         }
     }

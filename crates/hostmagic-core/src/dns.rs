@@ -1,18 +1,12 @@
 use tokio::process::Command;
 
-#[cfg(target_os = "windows")]
-fn hide_window(cmd: &mut Command) {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
-}
-
 /// Flushes the OS DNS resolver cache so newly written `hosts` domains resolve immediately.
 pub async fn flush_dns_cache() -> bool {
     #[cfg(target_os = "windows")]
     {
         let mut cmd = Command::new("ipconfig");
         cmd.arg("/flushdns");
-        hide_window(&mut cmd);
+        crate::hide_tokio_command_window(&mut cmd);
         matches!(cmd.status().await, Ok(s) if s.success())
     }
 
