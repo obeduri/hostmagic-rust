@@ -205,6 +205,8 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     #[serde(default)]
     pub start_minimized: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 fn default_gateway_port() -> u16 {
@@ -225,6 +227,7 @@ impl Default for AppSettings {
             oauth_port: 3000,
             close_to_tray: true,
             start_minimized: false,
+            auto_check_updates: true,
         }
     }
 }

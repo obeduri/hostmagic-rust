@@ -209,6 +209,7 @@ fn registry_roundtrips_node_compatible_projects_custom_routes_and_settings() {
         oauth_port: 3001,
         close_to_tray: false,
         start_minimized: true,
+        auto_check_updates: false,
     };
     save_app_settings_in(base.path(), &settings).unwrap();
     assert_eq!(load_app_settings_in(base.path()), settings);

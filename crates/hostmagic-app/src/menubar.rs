@@ -37,6 +37,7 @@ pub enum MenuAction {
     ToggleAutostart,
     ToggleCloseToTray,
     ToggleStartMinimized,
+    CheckForUpdates,
     OpenGitHub,
     OpenAbout,
 }
@@ -63,6 +64,7 @@ const ID_SETUP_PORT80: &str = "hm.menu.tools.setup_port80";
 const ID_TOGGLE_AUTOSTART: &str = "hm.menu.prefs.autostart";
 const ID_TOGGLE_CLOSE_TRAY: &str = "hm.menu.prefs.close_to_tray";
 const ID_TOGGLE_START_MIN: &str = "hm.menu.prefs.start_minimized";
+const ID_CHECK_UPDATES: &str = "hm.menu.help.check_updates";
 const ID_OPEN_GITHUB: &str = "hm.menu.help.github";
 const ID_OPEN_ABOUT: &str = "hm.menu.help.about";
 
@@ -228,6 +230,8 @@ impl AppMenuBar {
             None,
         );
 
+        let check_updates_item =
+            MenuItem::with_id(ID_CHECK_UPDATES, "Check for Updates...", true, None);
         let github_item = MenuItem::with_id(ID_OPEN_GITHUB, "Hostmagic on GitHub", true, None);
         let about_item = MenuItem::with_id(ID_OPEN_ABOUT, "About Hostmagic", true, None);
 
@@ -375,6 +379,8 @@ impl AppMenuBar {
             },
             true,
         );
+        help_menu.append(&check_updates_item)?;
+        help_menu.append(&PredefinedMenuItem::separator())?;
         help_menu.append(&github_item)?;
         #[cfg(not(target_os = "macos"))]
         help_menu.append(&about_item)?;
@@ -530,6 +536,7 @@ pub fn map_menu_id(id: &MenuId) -> Option<MenuAction> {
         ID_TOGGLE_AUTOSTART => Some(MenuAction::ToggleAutostart),
         ID_TOGGLE_CLOSE_TRAY => Some(MenuAction::ToggleCloseToTray),
         ID_TOGGLE_START_MIN => Some(MenuAction::ToggleStartMinimized),
+        ID_CHECK_UPDATES => Some(MenuAction::CheckForUpdates),
         ID_OPEN_GITHUB => Some(MenuAction::OpenGitHub),
         ID_OPEN_ABOUT => Some(MenuAction::OpenAbout),
         _ => None,
@@ -710,6 +717,10 @@ pub fn render_inapp_menubar(
         });
 
         ui.menu_button("Help", |ui| {
+            if menu_row_btn(ui, "Check for Updates...", None, true, p) {
+                actions.push(MenuAction::CheckForUpdates);
+            }
+            ui.separator();
             if menu_row_btn(ui, "Hostmagic on GitHub", None, true, p) {
                 actions.push(MenuAction::OpenGitHub);
             }

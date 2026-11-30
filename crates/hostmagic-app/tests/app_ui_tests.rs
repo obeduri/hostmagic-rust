@@ -385,6 +385,10 @@ fn menubar_maps_ids_and_renders_inapp_bar_cleanly() {
         Some(MenuAction::StopAllRunning)
     );
     assert_eq!(
+        map_menu_id(&MenuId::new("hm.menu.help.check_updates")),
+        Some(MenuAction::CheckForUpdates)
+    );
+    assert_eq!(
         map_menu_id(&MenuId::new("hm.menu.help.about")),
         Some(MenuAction::OpenAbout)
     );
@@ -464,4 +468,62 @@ fn inter_and_jersey_fonts_install_and_split_numbers_cleanly() {
     });
     assert!(!output.shapes.is_empty());
     output.textures_delta.clear();
+}
+
+#[test]
+fn update_ui_renders_all_update_states_without_panics() {
+    use hostmagic_app::backend::UpdateState;
+    use hostmagic_core::updater::{AvailableUpdate, ReleaseAssetInfo, UpdateInstallKind};
+
+    let (tx, _rx) = mpsc::unbounded_channel::<AppCommand>();
+    let avail = AvailableUpdate {
+        version: "1.3.0".into(),
+        tag_name: "v1.3.0".into(),
+        html_url: "https://github.com/obeduri/hostmagic-rust/releases/tag/v1.3.0".into(),
+        notes: "- Added automatic self-update check".into(),
+        asset: ReleaseAssetInfo {
+            name: "Hostmagic-1.3.0-windows-x64-setup.exe".into(),
+            browser_download_url: "https://github.com/obeduri/hostmagic-rust/releases/download/v1.3.0/Hostmagic-1.3.0-windows-x64-setup.exe".into(),
+            size: 12 * 1024 * 1024,
+        },
+        checksum_asset_url: Some("https://github.com/obeduri/hostmagic-rust/releases/download/v1.3.0/SHA256SUMS.txt".into()),
+        install_kind: UpdateInstallKind::WindowsInnoSetup,
+    };
+
+    for state in [
+        UpdateState::Checking,
+        UpdateState::UpToDate {
+            current_version: "1.2.1".into(),
+        },
+        UpdateState::Available(avail),
+        UpdateState::Downloading {
+            version: "1.3.0".into(),
+            downloaded_bytes: 5 * 1024 * 1024,
+            total_bytes: Some(12 * 1024 * 1024),
+        },
+        UpdateState::Installing {
+            version: "1.3.0".into(),
+        },
+        UpdateState::Error("Network timeout".into()),
+    ] {
+        let snap = AppSnapshot {
+            update_state: state,
+            ..AppSnapshot::default()
+        };
+        let backend = Arc::new(BackendHandle::for_test(snap, tx.clone()));
+        let mut app = HostmagicDesktopApp::new_headless_for_test(backend, AppTheme::Dark);
+        let ctx = egui::Context::default();
+        let mut raw = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 760.0),
+            )),
+            ..RawInput::default()
+        };
+        let mut output = ctx.run_ui(raw.take(), |ui| {
+            app.open_all_modals_smoke(ui);
+        });
+        assert!(!output.shapes.is_empty());
+        output.textures_delta.clear();
+    }
 }

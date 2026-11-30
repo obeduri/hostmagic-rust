@@ -29,6 +29,10 @@ use hostmagic_core::types::{
     AppLockInfo, AppSettings, CustomRouteEntry, DashboardProjectInfo, HostmagicConfig,
     ServiceConfig, ServiceType,
 };
+use hostmagic_core::updater::{
+    AvailableUpdate, UpdateCheckOutcome, UpdateInstallKind, check_for_updates,
+    download_and_verify_update, launch_verified_installer,
+};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,6 +57,26 @@ pub enum GatewayMode {
     Error(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate {
+        current_version: String,
+    },
+    Available(AvailableUpdate),
+    Downloading {
+        version: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    Installing {
+        version: String,
+    },
+    Error(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct AppSnapshot {
     pub mode: GatewayMode,
@@ -67,6 +91,7 @@ pub struct AppSnapshot {
     pub show_window_requested: bool,
     pub open_preferences_requested: bool,
     pub highlighted_domain: Option<String>,
+    pub update_state: UpdateState,
     pub quit_ready: bool,
 }
 
@@ -87,6 +112,7 @@ impl Default for AppSnapshot {
             show_window_requested: false,
             open_preferences_requested: false,
             highlighted_domain: None,
+            update_state: UpdateState::Idle,
             quit_ready: false,
         }
     }
@@ -136,6 +162,14 @@ pub enum AppCommand {
     SetupPort80Privilege,
     SelectLogTarget(Option<String>),
     ClearLogs(String),
+    CheckForUpdates {
+        manual: bool,
+    },
+    DownloadAndInstallUpdate(AvailableUpdate),
+    ApplyDownloadedUpdate {
+        path: PathBuf,
+        update: AvailableUpdate,
+    },
     Shutdown,
 }
 
@@ -206,6 +240,7 @@ pub fn start_backend(
         ..AppSnapshot::default()
     }));
     let (tx, rx) = mpsc::unbounded_channel();
+    let tx_actor = tx.clone();
     let handle = Arc::new(BackendHandle {
         snapshot: snapshot.clone(),
         tx,
@@ -213,7 +248,7 @@ pub fn start_backend(
         recorded_notifications: Arc::new(RwLock::new(Vec::new())),
     });
 
-    runtime.spawn(backend_actor(snapshot, rx, ctx));
+    runtime.spawn(backend_actor(snapshot, rx, tx_actor, ctx));
     handle
 }
 
@@ -575,9 +610,148 @@ fn attached_port(snapshot: &RwLock<AppSnapshot>) -> Option<u16> {
     }
 }
 
+async fn shutdown_gateway_for_exit(
+    primary_gw: &mut Option<Arc<GatewayHandle>>,
+    pfctl_active: bool,
+) {
+    if let Some(gw) = primary_gw.take() {
+        gw.stop().await;
+    }
+    if pfctl_active {
+        let _ = disable_macos_pfctl_redirect(true).await;
+    }
+    let _ = remove_app_lock(std::process::id());
+}
+
+fn spawn_update_check(snapshot: Arc<RwLock<AppSnapshot>>, ctx: egui::Context, manual: bool) {
+    {
+        let Ok(mut g) = snapshot.write() else {
+            return;
+        };
+        if matches!(
+            g.update_state,
+            UpdateState::Checking
+                | UpdateState::Downloading { .. }
+                | UpdateState::Installing { .. }
+        ) {
+            return;
+        }
+        g.update_state = UpdateState::Checking;
+    }
+    ctx.request_repaint();
+
+    tokio::spawn(async move {
+        let current = hostmagic_core::HOSTMAGIC_VERSION.to_string();
+        match check_for_updates(&current).await {
+            Ok(UpdateCheckOutcome::UpdateAvailable(u)) => {
+                let ver = u.version.clone();
+                if let Ok(mut g) = snapshot.write() {
+                    g.update_state = UpdateState::Available(u);
+                }
+                if !manual {
+                    push_toast_shared(
+                        &snapshot,
+                        NotificationKind::Info,
+                        format!("Hostmagic v{ver} is available (Help → Check for Updates)."),
+                    );
+                }
+            }
+            Ok(UpdateCheckOutcome::UpToDate) => {
+                if let Ok(mut g) = snapshot.write() {
+                    g.update_state = if manual {
+                        UpdateState::UpToDate {
+                            current_version: current,
+                        }
+                    } else {
+                        UpdateState::Idle
+                    };
+                }
+            }
+            Err(e) => {
+                tracing::warn!("Update check failed: {e:#}");
+                if let Ok(mut g) = snapshot.write() {
+                    g.update_state = if manual {
+                        UpdateState::Error(format!("{e:#}"))
+                    } else {
+                        UpdateState::Idle
+                    };
+                }
+            }
+        }
+        ctx.request_repaint();
+    });
+}
+
+fn spawn_update_download(
+    snapshot: Arc<RwLock<AppSnapshot>>,
+    cmd_tx: mpsc::UnboundedSender<AppCommand>,
+    ctx: egui::Context,
+    update: hostmagic_core::updater::AvailableUpdate,
+) {
+    {
+        let Ok(mut g) = snapshot.write() else {
+            return;
+        };
+        if matches!(
+            g.update_state,
+            UpdateState::Downloading { .. } | UpdateState::Installing { .. }
+        ) {
+            return;
+        }
+        g.update_state = UpdateState::Downloading {
+            version: update.version.clone(),
+            downloaded_bytes: 0,
+            total_bytes: (update.asset.size > 0).then_some(update.asset.size),
+        };
+    }
+    ctx.request_repaint();
+
+    tokio::spawn(async move {
+        let updates_dir = get_registry_dir().join("updates");
+        let ver = update.version.clone();
+        let mut last_ui_tick = std::time::Instant::now() - Duration::from_secs(1);
+
+        let res = download_and_verify_update(&update, &updates_dir, false, |done, total| {
+            let is_complete = total.is_some_and(|t| done >= t);
+            if done == 0 || is_complete || last_ui_tick.elapsed() >= Duration::from_millis(120) {
+                last_ui_tick = std::time::Instant::now();
+                if let Ok(mut g) = snapshot.write() {
+                    g.update_state = UpdateState::Downloading {
+                        version: ver.clone(),
+                        downloaded_bytes: done,
+                        total_bytes: total,
+                    };
+                }
+                ctx.request_repaint();
+            }
+        })
+        .await;
+
+        match res {
+            Ok(path) => {
+                let _ = cmd_tx.send(AppCommand::ApplyDownloadedUpdate { path, update });
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                tracing::warn!("Update download/verify failed: {msg}");
+                if let Ok(mut g) = snapshot.write() {
+                    g.update_state = UpdateState::Error(msg.clone());
+                }
+                push_toast_shared(
+                    &snapshot,
+                    NotificationKind::Error,
+                    format!("Update failed: {msg}"),
+                );
+                ctx.request_repaint();
+            }
+        }
+    });
+}
+
 async fn backend_actor(
     snapshot: Arc<RwLock<AppSnapshot>>,
     mut rx: mpsc::UnboundedReceiver<AppCommand>,
+    cmd_tx: mpsc::UnboundedSender<AppCommand>,
     ctx: egui::Context,
 ) {
     tracing::info!("backend_actor: start");
@@ -701,6 +875,15 @@ async fn backend_actor(
     tracing::info!("backend_actor: full snapshot refresh");
     refresh_snapshot_state(&snapshot, &primary_gw).await;
     ctx.request_repaint();
+
+    if settings.auto_check_updates {
+        let tx_upd = cmd_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let _ = tx_upd.send(AppCommand::CheckForUpdates { manual: false });
+        });
+    }
+
     tracing::info!("backend_actor: entering event loop");
 
     let mut poll_interval = tokio::time::interval(Duration::from_millis(900));
@@ -1054,14 +1237,87 @@ async fn backend_actor(
                             g.active_logs.clear();
                         }
                     }
+                    AppCommand::CheckForUpdates { manual } => {
+                        spawn_update_check(snapshot.clone(), ctx.clone(), manual);
+                    }
+                    AppCommand::DownloadAndInstallUpdate(update) => {
+                        spawn_update_download(
+                            snapshot.clone(),
+                            cmd_tx.clone(),
+                            ctx.clone(),
+                            update,
+                        );
+                    }
+                    AppCommand::ApplyDownloadedUpdate { path, update } => {
+                        if update.install_kind == UpdateInstallKind::ManualDownload {
+                            match launch_verified_installer(
+                                &path,
+                                update.install_kind,
+                                &update.html_url,
+                            ) {
+                                Ok(()) => {
+                                    push_toast_shared(
+                                        &snapshot,
+                                        NotificationKind::Success,
+                                        format!(
+                                            "Verified v{} downloaded to updates folder.",
+                                            update.version
+                                        ),
+                                    );
+                                    if let Ok(mut g) = snapshot.write() {
+                                        g.update_state = UpdateState::Available(update);
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Ok(mut g) = snapshot.write() {
+                                        g.update_state = UpdateState::Error(format!("{e:#}"));
+                                    }
+                                }
+                            }
+                        } else {
+                            if let Ok(mut g) = snapshot.write() {
+                                g.update_state = UpdateState::Installing {
+                                    version: update.version.clone(),
+                                };
+                            }
+                            ctx.request_repaint();
+                            shutdown_gateway_for_exit(&mut primary_gw, pfctl_active).await;
+                            match launch_verified_installer(
+                                &path,
+                                update.install_kind,
+                                &update.html_url,
+                            ) {
+                                Ok(()) => {
+                                    push_toast_shared(
+                                        &snapshot,
+                                        NotificationKind::Info,
+                                        format!(
+                                            "Installing Hostmagic v{} and restarting...",
+                                            update.version
+                                        ),
+                                    );
+                                    if let Ok(mut g) = snapshot.write() {
+                                        g.quit_ready = true;
+                                    }
+                                    ctx.request_repaint();
+                                    break;
+                                }
+                                Err(e) => {
+                                    let msg = format!("{e:#}");
+                                    if let Ok(mut g) = snapshot.write() {
+                                        g.update_state = UpdateState::Error(msg.clone());
+                                    }
+                                    push_toast_shared(
+                                        &snapshot,
+                                        NotificationKind::Error,
+                                        format!("Installer launch failed: {msg}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     AppCommand::Shutdown => {
-                        if let Some(gw) = primary_gw.take() {
-                            gw.stop().await;
-                        }
-                        if pfctl_active {
-                            let _ = disable_macos_pfctl_redirect(true).await;
-                        }
-                        let _ = remove_app_lock(std::process::id());
+                        shutdown_gateway_for_exit(&mut primary_gw, pfctl_active).await;
                         if let Ok(mut g) = snapshot.write() {
                             g.quit_ready = true;
                         }

@@ -361,7 +361,12 @@ pub fn build_url_scheme(ide_id: &str, folder_path: &Path) -> Option<String> {
 }
 
 fn find_executable_in_path(command: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
+    let inherited = std::env::var_os("PATH").map(|s| s.to_string_lossy().into_owned());
+    let path_str = crate::process::build_runtime_path(inherited.as_deref(), &[]);
+    if path_str.is_empty() {
+        return None;
+    }
+    let path_var = std::ffi::OsString::from(path_str);
     let exts: Vec<String> = if cfg!(windows) {
         std::env::var("PATHEXT")
             .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.PS1".to_string())
@@ -521,7 +526,6 @@ fn mac_app_names(ide_id: &str) -> &'static [&'static str] {
     }
 }
 
-#[cfg(not(windows))]
 fn spawn_detached(bin: &Path, args: &[&str]) -> std::io::Result<()> {
     Command::new(bin)
         .args(args)
@@ -532,7 +536,6 @@ fn spawn_detached(bin: &Path, args: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
 fn spawn_windows_start(bin: &Path, folder_str: &str) -> bool {
     let mut cmd = Command::new("cmd.exe");
     cmd.args(["/c", "start", "", &bin.to_string_lossy(), folder_str]);
@@ -826,10 +829,11 @@ pub fn launch_ide(ide_id: &str, folder_path: &Path) -> LaunchResult {
 
     for cmd_name in ide.commands {
         if let Some(found) = find_executable_in_path(cmd_name) {
-            #[cfg(windows)]
-            let launched = spawn_windows_start(&found, &folder_str);
-            #[cfg(not(windows))]
-            let launched = spawn_detached(&found, &[&folder_str]).is_ok();
+            let launched = if cfg!(windows) {
+                spawn_windows_start(&found, &folder_str)
+            } else {
+                spawn_detached(&found, &[&folder_str]).is_ok()
+            };
             if launched {
                 return LaunchResult {
                     success: true,

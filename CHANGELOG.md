@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-11-30
+
+### Added
+- **Built-In Release Checker & Auto-Updater:** Automatically checks GitHub Releases (`obeduri/hostmagic-rust`) on startup (configurable in Preferences) and via **Help → Check for Updates...** or **About Hostmagic**, verifies installers against `SHA256SUMS.txt` using SHA-256, and runs silent platform updates (Windows Inno Setup `/SILENT`, macOS `.dmg` replacement, Linux `.deb`).
+- **Software Update UI & Masthead Alert:** Added a live **Software Update** modal with release notes, download progress bar, checksum notice, and a clickable masthead `UPDATE` pill when a newer release is detected.
+
+### Fixed
+- **Service & IDE Package-Manager `PATH` Resolution:** Fixed case-sensitive `"PATH"` lookup wiping Windows `"Path"` entries (such as `bun`, `npm`, `pnpm`, `nodejs`, and System32) when launching services, added in-process Windows `HKCU`/`HKLM` Registry `Path` and toolchain variable hydration, Unix login-shell `$PATH` loading, and standard package-manager bin discovery across Windows, macOS, and Linux.
+
 ## [1.2.1] - 2026-11-30
 
 ### Fixed

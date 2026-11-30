@@ -1,6 +1,6 @@
 use crate::ansi::{parse_ansi_to_layout_job, strip_ansi_clean};
 use crate::backend::{
-    AppCommand, AppSnapshot, BackendHandle, GatewayMode, make_custom_route_entry,
+    AppCommand, AppSnapshot, BackendHandle, GatewayMode, UpdateState, make_custom_route_entry,
 };
 use crate::icons::{
     ControlIcon, available_project_icons, paint_brand_logo, paint_control_icon, paint_project_icon,
@@ -59,6 +59,7 @@ enum ActiveModal {
         oauth_port: String,
         close_to_tray: bool,
         start_minimized: bool,
+        auto_check_updates: bool,
     },
     ConfirmDeleteProject {
         project_name: String,
@@ -68,6 +69,7 @@ enum ActiveModal {
         is_running: bool,
     },
     About,
+    Update,
 }
 
 pub struct HostmagicDesktopApp {
@@ -141,6 +143,7 @@ impl HostmagicDesktopApp {
             oauth_port: settings.oauth_port.to_string(),
             close_to_tray: settings.close_to_tray,
             start_minimized: settings.start_minimized,
+            auto_check_updates: settings.auto_check_updates,
         });
     }
 
@@ -189,6 +192,9 @@ impl HostmagicDesktopApp {
         self.render_dashboard_ui(ui, &snap);
 
         self.active_modal = Some(ActiveModal::About);
+        self.render_dashboard_ui(ui, &snap);
+
+        self.active_modal = Some(ActiveModal::Update);
         self.render_dashboard_ui(ui, &snap);
 
         self.active_modal = Some(ActiveModal::ConfirmDeleteProject {
@@ -487,6 +493,11 @@ impl HostmagicDesktopApp {
                 next.start_minimized = !next.start_minimized;
                 self.backend.send(AppCommand::SaveAppSettings(next));
             }
+            MenuAction::CheckForUpdates => {
+                self.backend
+                    .send(AppCommand::CheckForUpdates { manual: true });
+                self.active_modal = Some(ActiveModal::Update);
+            }
             MenuAction::OpenGitHub => {
                 let _ = open::that("https://github.com/obeduri/hostmagic-rust");
             }
@@ -695,6 +706,33 @@ impl HostmagicDesktopApp {
                                     ),
                                 };
                                 badge_chip(ui, &gw_label, gw_bg, gw_ink, gw_border);
+                                let update_pill = match &snap.update_state {
+                                    UpdateState::Available(u) => Some(format!("UPDATE v{}", u.version)),
+                                    UpdateState::Downloading { version, .. } => {
+                                        Some(format!("UPDATING v{version}..."))
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(upd_label) = update_pill
+                                    && ui
+                                        .add(
+                                            egui::Button::new(mixed_numeric_job(
+                                                &upd_label,
+                                                mono_font(10.5),
+                                                display_font(14.5),
+                                                p.warn_ink,
+                                                p.warn_ink,
+                                            ))
+                                            .fill(p.warn_bg)
+                                            .stroke(Stroke::new(1.0, p.accent))
+                                            .corner_radius(CornerRadius::ZERO),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text("Click to review and install the new Hostmagic release")
+                                        .clicked()
+                                {
+                                    self.active_modal = Some(ActiveModal::Update);
+                                }
                             });
 
                             let running =
@@ -2249,6 +2287,7 @@ impl HostmagicDesktopApp {
                 oauth_port,
                 close_to_tray,
                 start_minimized,
+                auto_check_updates,
             } => {
                 egui::Window::new("Hostmagic Preferences")
                     .collapsible(false)
@@ -2272,6 +2311,10 @@ impl HostmagicDesktopApp {
                         ui.add_space(10.0);
                         ui.checkbox(close_to_tray, "Minimize to system tray when closing window");
                         ui.checkbox(start_minimized, "Start minimized to tray on launch");
+                        ui.checkbox(
+                            auto_check_updates,
+                            "Check for updates automatically on launch",
+                        );
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2294,6 +2337,7 @@ impl HostmagicDesktopApp {
                                         updated.oauth_port = oa;
                                         updated.close_to_tray = *close_to_tray;
                                         updated.start_minimized = *start_minimized;
+                                        updated.auto_check_updates = *auto_check_updates;
                                         self.backend.send(AppCommand::SaveAppSettings(updated));
                                         keep_open = false;
                                     } else {
@@ -2443,11 +2487,352 @@ impl HostmagicDesktopApp {
                                 let _ = open::that("https://github.com/obeduri/hostmagic-rust");
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if primary_btn(ui, "Close", p).clicked() {
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+                                if icon_text_btn(
+                                    ui,
+                                    ControlIcon::Close,
+                                    "Close",
+                                    IconBtnStyle::Primary,
+                                    p,
+                                )
+                                .clicked()
+                                {
+                                    keep_open = false;
+                                }
+                                if icon_text_btn(
+                                    ui,
+                                    ControlIcon::Restart,
+                                    "Check for Updates",
+                                    IconBtnStyle::Secondary,
+                                    p,
+                                )
+                                .clicked()
+                                {
+                                    self.backend.send(AppCommand::CheckForUpdates { manual: true });
+                                    next_modal = Some(ActiveModal::Update);
                                     keep_open = false;
                                 }
                             });
                         });
+                    });
+            }
+            ActiveModal::Update => {
+                egui::Window::new("Software Update")
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(470.0)
+                    .frame(modal_frame)
+                    .order(Order::Foreground)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(12.0, 0.0);
+                            paint_brand_logo(ui, 44.0, p.accent, p.border_strong);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+                                ui.label(
+                                    RichText::new("Hostmagic Updater")
+                                        .font(display_font(22.0))
+                                        .color(p.ink),
+                                );
+                                ui.label(mixed_numeric_job(
+                                    &format!("Installed version v{}", env!("CARGO_PKG_VERSION")),
+                                    body_font(12.0),
+                                    display_font(15.0),
+                                    p.ink_secondary,
+                                    p.ink,
+                                ));
+                            });
+                        });
+                        ui.add_space(12.0);
+                        draw_horizontal_rule(ui, 1.0, p.border_rule);
+                        ui.add_space(10.0);
+
+                        match &snap.update_state {
+                            UpdateState::Idle => {
+                                ui.label(
+                                    RichText::new(
+                                        "Check GitHub Releases (obeduri/hostmagic-rust) for a newer version.",
+                                    )
+                                    .size(12.5)
+                                    .color(p.ink_secondary),
+                                );
+                                ui.add_space(14.0);
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+                                        if icon_text_btn(
+                                            ui,
+                                            ControlIcon::Restart,
+                                            "Check Now",
+                                            IconBtnStyle::Primary,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.backend
+                                                .send(AppCommand::CheckForUpdates { manual: true });
+                                        }
+                                        if icon_text_btn(
+                                            ui,
+                                            ControlIcon::Close,
+                                            "Close",
+                                            IconBtnStyle::Secondary,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            keep_open = false;
+                                        }
+                                    });
+                                });
+                            }
+                            UpdateState::Checking => {
+                                ui.label(
+                                    RichText::new("Checking GitHub Releases for updates...")
+                                        .size(12.5)
+                                        .color(p.ink_secondary),
+                                );
+                                ui.add_space(14.0);
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if icon_text_btn(
+                                            ui,
+                                            ControlIcon::Close,
+                                            "Close",
+                                            IconBtnStyle::Secondary,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            keep_open = false;
+                                        }
+                                    });
+                                });
+                            }
+                            UpdateState::UpToDate { current_version } => {
+                                ui.label(mixed_numeric_job(
+                                    &format!("You are up to date (v{current_version})."),
+                                    body_font(13.0),
+                                    display_font(16.0),
+                                    p.live_ink,
+                                    p.live_ink,
+                                ));
+                                ui.add_space(14.0);
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+                                        if icon_text_btn(
+                                            ui,
+                                            ControlIcon::Restart,
+                                            "Check Again",
+                                            IconBtnStyle::Secondary,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.backend
+                                                .send(AppCommand::CheckForUpdates { manual: true });
+                                        }
+                                        if icon_text_btn(
+                                            ui,
+                                            ControlIcon::Close,
+                                            "Close",
+                                            IconBtnStyle::Primary,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            keep_open = false;
+                                        }
+                                    });
+                                });
+                            }
+                            UpdateState::Available(avail) => {
+                                ui.label(
+                                    RichText::new(format!("New release available: v{}", avail.version))
+                                        .font(display_font(21.0))
+                                        .color(p.accent),
+                                );
+                                let size_mb = if avail.asset.size > 0 {
+                                    format!("  ·  {:.1} MB", avail.asset.size as f64 / (1024.0 * 1024.0))
+                                } else {
+                                    String::new()
+                                };
+                                let sha_note = if avail.checksum_asset_url.is_some() {
+                                    "  ·  SHA-256 verified"
+                                } else {
+                                    ""
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}{}{}",
+                                        avail.asset.name, size_mb, sha_note
+                                    ))
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(p.ink_muted),
+                                );
+                                if !avail.notes.is_empty() {
+                                    ui.add_space(8.0);
+                                    Frame::new()
+                                        .fill(p.surface_alt)
+                                        .stroke(Stroke::new(1.0, p.border_rule))
+                                        .corner_radius(CornerRadius::ZERO)
+                                        .inner_margin(Margin::same(10))
+                                        .show(ui, |ui| {
+                                            ScrollArea::vertical()
+                                                .max_height(150.0)
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.label(
+                                                        RichText::new(&avail.notes)
+                                                            .size(12.0)
+                                                            .color(p.ink_secondary),
+                                                    );
+                                                });
+                                        });
+                                }
+                                ui.add_space(14.0);
+                                let action_label = match avail.install_kind {
+                                    hostmagic_core::updater::UpdateInstallKind::ManualDownload => {
+                                        "Download Package"
+                                    }
+                                    _ => "Download & Install",
+                                };
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .link(
+                                            RichText::new("View Release Notes")
+                                                .size(12.0)
+                                                .color(p.accent),
+                                        )
+                                        .clicked()
+                                    {
+                                        let _ = open::that(&avail.html_url);
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+                                        if icon_text_btn(
+                                            ui,
+                                            ControlIcon::Check,
+                                            action_label,
+                                            IconBtnStyle::Primary,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.backend.send(AppCommand::DownloadAndInstallUpdate(
+                                                avail.clone(),
+                                            ));
+                                        }
+                                        if icon_text_btn(
+                                            ui,
+                                            ControlIcon::Close,
+                                            "Later",
+                                            IconBtnStyle::Secondary,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            keep_open = false;
+                                        }
+                                    });
+                                });
+                            }
+                            UpdateState::Downloading {
+                                version,
+                                downloaded_bytes,
+                                total_bytes,
+                            } => {
+                                let frac = total_bytes
+                                    .filter(|&t| t > 0)
+                                    .map(|t| (*downloaded_bytes as f32 / t as f32).clamp(0.0, 1.0))
+                                    .unwrap_or(0.0);
+                                let status_str = if let Some(total) = total_bytes {
+                                    format!(
+                                        "Downloading v{version}... {:.1} MB / {:.1} MB",
+                                        *downloaded_bytes as f64 / (1024.0 * 1024.0),
+                                        *total as f64 / (1024.0 * 1024.0)
+                                    )
+                                } else {
+                                    format!(
+                                        "Downloading v{version}... {:.1} MB",
+                                        *downloaded_bytes as f64 / (1024.0 * 1024.0)
+                                    )
+                                };
+                                ui.label(RichText::new(status_str).size(12.5).color(p.ink));
+                                ui.add_space(6.0);
+                                let bar_w = ui.available_width().max(200.0);
+                                let (bar_rect, _) =
+                                    ui.allocate_exact_size(vec2(bar_w, 12.0), Sense::hover());
+                                ui.painter().rect_filled(bar_rect, 0.0, p.surface_alt);
+                                if frac > 0.0 {
+                                    let fill = Rect::from_min_size(
+                                        bar_rect.min,
+                                        vec2(bar_rect.width() * frac, bar_rect.height()),
+                                    );
+                                    ui.painter().rect_filled(fill, 0.0, p.accent);
+                                }
+                                ui.painter().rect_stroke(
+                                    bar_rect,
+                                    0.0,
+                                    Stroke::new(1.5, p.border_strong),
+                                    StrokeKind::Inside,
+                                );
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new("Verifying SHA-256 checksum on completion...")
+                                        .size(11.5)
+                                        .color(p.ink_muted),
+                                );
+                            }
+                            UpdateState::Installing { version } => {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Launching verified v{version} installer and restarting Hostmagic..."
+                                    ))
+                                    .size(13.0)
+                                    .color(p.live_ink),
+                                );
+                            }
+                            UpdateState::Error(msg) => {
+                                ui.label(
+                                    RichText::new(format!("Update check failed: {msg}"))
+                                        .size(12.5)
+                                        .color(p.danger),
+                                );
+                                ui.add_space(14.0);
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+                                        if icon_text_btn(
+                                            ui,
+                                            ControlIcon::Restart,
+                                            "Retry",
+                                            IconBtnStyle::Primary,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.backend
+                                                .send(AppCommand::CheckForUpdates { manual: true });
+                                        }
+                                        if icon_text_btn(
+                                            ui,
+                                            ControlIcon::Close,
+                                            "Close",
+                                            IconBtnStyle::Secondary,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            keep_open = false;
+                                        }
+                                    });
+                                });
+                            }
+                        }
                     });
             }
         }

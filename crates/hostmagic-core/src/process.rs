@@ -3,7 +3,7 @@ use crate::proxy::push_logs_to_gateway;
 use crate::types::{HostmagicConfig, ServiceRuntimeInfo, ServiceType};
 use anyhow::{Context, Result};
 use regex::Regex;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, RwLock};
@@ -243,23 +243,6 @@ impl ProcessManager {
         }
     }
 
-    fn prepend_local_bin(service_dir: &Path, root_dir: &Path, existing_path: &str) -> String {
-        let mut entries = Vec::new();
-        let svc_bin = service_dir.join("node_modules/.bin");
-        if svc_bin.exists() {
-            entries.push(svc_bin.to_string_lossy().to_string());
-        }
-        let root_bin = root_dir.join("node_modules/.bin");
-        if root_bin.exists() && root_bin != svc_bin {
-            entries.push(root_bin.to_string_lossy().to_string());
-        }
-        if !existing_path.is_empty() {
-            entries.push(existing_path.to_string());
-        }
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        entries.join(sep)
-    }
-
     pub async fn start_service(
         &self,
         root_dir: &Path,
@@ -272,20 +255,11 @@ impl ProcessManager {
             root_dir.join(&info.service.path)
         };
 
-        let mut env_map: HashMap<String, String> = std::env::vars().collect();
-        let custom_keys = info.service.custom_env.as_ref();
-        for leaked in ["DATABASE_URL", "DIRECT_URL", "SHADOW_DATABASE_URL"] {
-            if !custom_keys.is_some_and(|m| m.contains_key(leaked)) {
-                env_map.remove(leaked);
-            }
-        }
-        for (k, v) in &info.env {
-            env_map.insert(k.clone(), v.clone());
-        }
-        let current_path = env_map.get("PATH").cloned().unwrap_or_default();
-        env_map.insert(
-            "PATH".to_string(),
-            Self::prepend_local_bin(&service_dir, root_dir, &current_path),
+        let env_map = resolve_command_env(
+            &service_dir,
+            root_dir,
+            &info.env,
+            info.service.custom_env.as_ref(),
         );
 
         let mut cmd = if cfg!(windows) {
@@ -519,5 +493,426 @@ fn terminate_and_close_job(raw_handle: usize) {
     }
 }
 
-#[allow(dead_code)]
-fn _unused_path_ref(_p: &PathBuf) {}
+fn get_env_ci<'a>(map: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    if cfg!(windows) {
+        map.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    } else {
+        map.get(key).map(String::as_str)
+    }
+}
+
+fn contains_env_ci(map: &HashMap<String, String>, key: &str) -> bool {
+    if cfg!(windows) {
+        map.keys().any(|k| k.eq_ignore_ascii_case(key))
+    } else {
+        map.contains_key(key)
+    }
+}
+
+fn remove_env_ci(map: &mut HashMap<String, String>, key: &str) {
+    if cfg!(windows) {
+        map.retain(|k, _| !k.eq_ignore_ascii_case(key));
+    } else {
+        map.remove(key);
+    }
+}
+
+fn set_env_ci(map: &mut HashMap<String, String>, key: impl Into<String>, val: String) {
+    let key_s = key.into();
+    if cfg!(windows) {
+        // Replace any differently-cased key (e.g. Windows "Path" vs "PATH") in place
+        // so CreateProcessW never sees duplicate environment variable names.
+        let preserved = map
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&key_s))
+            .cloned()
+            .unwrap_or(key_s);
+        map.retain(|k, _| !k.eq_ignore_ascii_case(&preserved));
+        map.insert(preserved, val);
+    } else {
+        map.insert(key_s, val);
+    }
+}
+
+fn normalize_path_key(raw: &str) -> String {
+    let mut clean = raw.trim().trim_matches('"').trim().to_string();
+    while clean.len() > 1
+        && clean.ends_with(['/', '\\'])
+        && !clean.ends_with(":\\")
+        && !clean.ends_with(":/")
+    {
+        clean.pop();
+    }
+    if cfg!(windows) {
+        clean.to_ascii_lowercase()
+    } else {
+        clean
+    }
+}
+
+fn push_path_dir(dir: &Path, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    let raw = dir.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = normalize_path_key(trimmed);
+    if !key.is_empty() && seen.insert(key) {
+        out.push(trimmed.to_string());
+    }
+}
+
+fn push_path_entries(raw: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    for dir in std::env::split_paths(&std::ffi::OsString::from(raw)) {
+        push_path_dir(&dir, out, seen);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn expand_windows_percent_vars(raw: &str, env_map: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let var_name = &after[..end];
+            if !var_name.is_empty()
+                && let Some(val) = get_env_ci(env_map, var_name)
+                    .map(str::to_string)
+                    .or_else(|| std::env::var(var_name).ok())
+            {
+                out.push_str(&val);
+            } else {
+                out.push('%');
+                out.push_str(var_name);
+                out.push('%');
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push('%');
+            out.push_str(after);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn hydrate_windows_toolchain_vars(env_map: &mut HashMap<String, String>) {
+    use crate::WinRegRoot;
+
+    const SYSTEM_ENV_SUBKEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+    for var in [
+        "BUN_INSTALL",
+        "PNPM_HOME",
+        "NVM_HOME",
+        "NVM_SYMLINK",
+        "VOLTA_HOME",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "FNM_DIR",
+        "DENO_INSTALL",
+        "GOPATH",
+        "JAVA_HOME",
+    ] {
+        if contains_env_ci(env_map, var) {
+            continue;
+        }
+        if let Some(raw) = crate::win_reg_read_string(WinRegRoot::CurrentUser, "Environment", var)
+            .or_else(|| {
+                crate::win_reg_read_string(WinRegRoot::LocalMachine, SYSTEM_ENV_SUBKEY, var)
+            })
+        {
+            let expanded = expand_windows_percent_vars(&raw, env_map);
+            if !expanded.trim().is_empty() {
+                set_env_ci(env_map, var, expanded);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn append_windows_registry_paths(
+    env_map: &HashMap<String, String>,
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
+    use crate::WinRegRoot;
+
+    for (root, subkey) in [
+        (WinRegRoot::CurrentUser, "Environment"),
+        (
+            WinRegRoot::LocalMachine,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+    ] {
+        if let Some(raw) = crate::win_reg_read_string(root, subkey, "Path") {
+            let expanded = expand_windows_percent_vars(&raw, env_map);
+            push_path_entries(&expanded, out, seen);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn unix_login_shell_path() -> Option<String> {
+    use std::sync::OnceLock;
+    static CACHED: OnceLock<Option<String>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = std::thread::Builder::new()
+                .name("hostmagic-shell-path".to_string())
+                .spawn(move || {
+                    let out = std::process::Command::new(shell)
+                        .args(["-lc", "printf '__HM_PATH__%s__HM_END__' \"$PATH\""])
+                        .stdin(Stdio::null())
+                        .stderr(Stdio::null())
+                        .output()
+                        .ok();
+                    let _ = tx.send(out);
+                });
+            let output = rx
+                .recv_timeout(std::time::Duration::from_millis(1500))
+                .ok()??;
+            if !output.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            let (_, after_start) = text.split_once("__HM_PATH__")?;
+            let (path_val, _) = after_start.split_once("__HM_END__")?;
+            let trimmed = path_val.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+        .clone()
+}
+
+fn env_path_dir(
+    env_map: &HashMap<String, String>,
+    key: &str,
+    fallback: Option<PathBuf>,
+) -> Option<PathBuf> {
+    get_env_ci(env_map, key)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or(fallback)
+}
+
+fn discover_toolchain_bin_dirs(env_map: &HashMap<String, String>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let home = env_path_dir(
+        env_map,
+        if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+        dirs::home_dir(),
+    );
+
+    #[cfg(target_os = "windows")]
+    {
+        let local_app = env_path_dir(env_map, "LOCALAPPDATA", dirs::data_local_dir());
+        let roaming_app = env_path_dir(env_map, "APPDATA", dirs::config_dir());
+        let prog_files = env_path_dir(env_map, "ProgramFiles", None);
+
+        if let Some(d) = env_path_dir(env_map, "BUN_INSTALL", None) {
+            candidates.push(d.join("bin"));
+        }
+        if let Some(d) = env_path_dir(env_map, "PNPM_HOME", None) {
+            candidates.push(d);
+        }
+        if let Some(d) = env_path_dir(env_map, "NVM_SYMLINK", None) {
+            candidates.push(d);
+        }
+        if let Some(d) = env_path_dir(env_map, "FNM_DIR", None) {
+            candidates.push(d.join("aliases").join("default"));
+        }
+        if let Some(d) = env_path_dir(env_map, "VOLTA_HOME", None) {
+            candidates.push(d.join("bin"));
+        }
+        if let Some(d) = env_path_dir(env_map, "CARGO_HOME", None) {
+            candidates.push(d.join("bin"));
+        }
+        if let Some(d) = env_path_dir(env_map, "DENO_INSTALL", None) {
+            candidates.push(d.join("bin"));
+        }
+        if let Some(ref h) = home {
+            candidates.push(h.join(".bun").join("bin"));
+            candidates.push(h.join("scoop").join("shims"));
+            candidates.push(h.join(".cargo").join("bin"));
+            candidates.push(h.join(".deno").join("bin"));
+            candidates.push(h.join(".volta").join("bin"));
+            candidates.push(h.join(".local").join("bin"));
+        }
+        if let Some(ref l) = local_app {
+            candidates.push(l.join("pnpm"));
+            candidates.push(l.join("Volta").join("bin"));
+            candidates.push(l.join("fnm").join("aliases").join("default"));
+            candidates.push(l.join("mise").join("shims"));
+            candidates.push(l.join("Microsoft").join("WinGet").join("Links"));
+        }
+        if let Some(ref r) = roaming_app {
+            candidates.push(r.join("npm"));
+            candidates.push(r.join("fnm").join("aliases").join("default"));
+        }
+        if let Some(ref pf) = prog_files {
+            candidates.push(pf.join("nodejs"));
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        if let Some(d) = env_path_dir(env_map, "BUN_INSTALL", None) {
+            candidates.push(d.join("bin"));
+        }
+        if let Some(d) = env_path_dir(env_map, "PNPM_HOME", None) {
+            candidates.push(d);
+        }
+        if let Some(d) = env_path_dir(env_map, "VOLTA_HOME", None) {
+            candidates.push(d.join("bin"));
+        }
+        if let Some(d) = env_path_dir(env_map, "CARGO_HOME", None) {
+            candidates.push(d.join("bin"));
+        }
+        if let Some(d) = env_path_dir(env_map, "DENO_INSTALL", None) {
+            candidates.push(d.join("bin"));
+        }
+        if let Some(d) = env_path_dir(env_map, "FNM_DIR", None) {
+            candidates.push(d.join("aliases").join("default").join("bin"));
+        }
+        let nvm_dir = env_path_dir(env_map, "NVM_DIR", home.as_ref().map(|h| h.join(".nvm")));
+        if let Some(nvm) = nvm_dir {
+            let versions_dir = nvm.join("versions").join("node");
+            if let Ok(entries) = std::fs::read_dir(&versions_dir) {
+                let mut versions: Vec<PathBuf> = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path().join("bin"))
+                    .filter(|p| p.is_dir())
+                    .collect();
+                versions.sort();
+                if let Some(latest) = versions.pop() {
+                    candidates.push(latest);
+                }
+            }
+        }
+        if let Some(ref h) = home {
+            candidates.push(h.join(".bun").join("bin"));
+            candidates.push(h.join(".local").join("share").join("pnpm"));
+            candidates.push(h.join("Library").join("pnpm"));
+            candidates.push(h.join(".npm-global").join("bin"));
+            candidates.push(
+                h.join(".local")
+                    .join("share")
+                    .join("fnm")
+                    .join("aliases")
+                    .join("default")
+                    .join("bin"),
+            );
+            candidates.push(
+                h.join("Library")
+                    .join("Application Support")
+                    .join("fnm")
+                    .join("aliases")
+                    .join("default")
+                    .join("bin"),
+            );
+            candidates.push(h.join(".volta").join("bin"));
+            candidates.push(h.join(".cargo").join("bin"));
+            candidates.push(h.join(".deno").join("bin"));
+            candidates.push(h.join(".local").join("share").join("mise").join("shims"));
+            candidates.push(h.join(".local").join("bin"));
+        }
+        candidates.push(PathBuf::from("/opt/homebrew/bin"));
+        candidates.push(PathBuf::from("/opt/homebrew/sbin"));
+        candidates.push(PathBuf::from("/usr/local/bin"));
+    }
+
+    candidates.into_iter().filter(|p| p.is_dir()).collect()
+}
+
+/// Builds a deduplicated `PATH` string preserving local `extra_prefix_dirs` and
+/// `existing_path` first, followed by Windows Registry / Unix login-shell `PATH`
+/// and standard user package-manager bin directories.
+pub fn build_runtime_path_with_env(
+    env_map: &HashMap<String, String>,
+    existing_path: Option<&str>,
+    extra_prefix_dirs: &[PathBuf],
+) -> String {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for dir in extra_prefix_dirs {
+        if dir.is_dir() {
+            push_path_dir(dir, &mut out, &mut seen);
+        }
+    }
+    if let Some(raw) = existing_path {
+        push_path_entries(raw, &mut out, &mut seen);
+    }
+
+    #[cfg(target_os = "windows")]
+    append_windows_registry_paths(env_map, &mut out, &mut seen);
+
+    #[cfg(unix)]
+    if let Some(shell_path) = unix_login_shell_path() {
+        push_path_entries(&shell_path, &mut out, &mut seen);
+    }
+
+    for dir in discover_toolchain_bin_dirs(env_map) {
+        push_path_dir(&dir, &mut out, &mut seen);
+    }
+
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    out.join(sep)
+}
+
+/// Convenience wrapper over [`build_runtime_path_with_env`] using the current process env.
+pub fn build_runtime_path(existing_path: Option<&str>, extra_prefix_dirs: &[PathBuf]) -> String {
+    let env_map: HashMap<String, String> = std::env::vars().collect();
+    build_runtime_path_with_env(&env_map, existing_path, extra_prefix_dirs)
+}
+
+/// Resolves the isolated service environment map from the host environment, service
+/// overrides, hydrated toolchain variables, and deduplicated runtime `PATH`.
+pub fn resolve_command_env(
+    service_dir: &Path,
+    root_dir: &Path,
+    service_env: &HashMap<String, String>,
+    custom_env: Option<&HashMap<String, String>>,
+) -> HashMap<String, String> {
+    let base: HashMap<String, String> = std::env::vars().collect();
+    resolve_command_env_from_base(base, service_dir, root_dir, service_env, custom_env)
+}
+
+/// Core testable implementation of [`resolve_command_env`] accepting an explicit base map.
+pub fn resolve_command_env_from_base(
+    mut env_map: HashMap<String, String>,
+    service_dir: &Path,
+    root_dir: &Path,
+    service_env: &HashMap<String, String>,
+    custom_env: Option<&HashMap<String, String>>,
+) -> HashMap<String, String> {
+    for leaked in ["DATABASE_URL", "DIRECT_URL", "SHADOW_DATABASE_URL"] {
+        if !custom_env.is_some_and(|m| contains_env_ci(m, leaked)) {
+            remove_env_ci(&mut env_map, leaked);
+        }
+    }
+    for (k, v) in service_env {
+        set_env_ci(&mut env_map, k.clone(), v.clone());
+    }
+
+    #[cfg(target_os = "windows")]
+    hydrate_windows_toolchain_vars(&mut env_map);
+
+    let current_path = get_env_ci(&env_map, "PATH").map(str::to_string);
+    let prefix_dirs = vec![
+        service_dir.join("node_modules/.bin"),
+        root_dir.join("node_modules/.bin"),
+    ];
+    let merged_path = build_runtime_path_with_env(&env_map, current_path.as_deref(), &prefix_dirs);
+    set_env_ci(&mut env_map, "PATH", merged_path);
+
+    env_map
+}

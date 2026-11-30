@@ -118,43 +118,11 @@ fn current_platform_name() -> &'static str {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn encode_wide_nul(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 /// Queries `HKCU\<subkey>\<value_name>` in-process via the Win32 Registry API
 /// so periodic status polling never spawns `reg.exe` or flashes console windows.
 #[cfg(target_os = "windows")]
 pub fn windows_hkcu_value_exists(subkey: &str, value_name: &str) -> bool {
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
-    };
-
-    let subkey_w = encode_wide_nul(subkey);
-    let value_w = encode_wide_nul(value_name);
-    let mut hkey: HKEY = std::ptr::null_mut();
-    let open_status =
-        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
-    if open_status != ERROR_SUCCESS {
-        return false;
-    }
-
-    let query_status = unsafe {
-        RegQueryValueExW(
-            hkey,
-            value_w.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    unsafe {
-        RegCloseKey(hkey);
-    }
-    query_status == ERROR_SUCCESS
+    crate::win_reg_value_exists(crate::WinRegRoot::CurrentUser, subkey, value_name)
 }
 
 pub fn is_autostart_enabled() -> bool {

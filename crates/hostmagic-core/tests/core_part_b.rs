@@ -4,7 +4,9 @@ use hostmagic_core::port::allocate_unique_ports;
 use hostmagic_core::port_killer::{
     check_and_clean_next_lock, find_process_on_port, is_process_alive,
 };
-use hostmagic_core::process::{LogStore, ProcessManager, ProcessManagerOptions, strip_ansi};
+use hostmagic_core::process::{
+    LogStore, ProcessManager, ProcessManagerOptions, resolve_command_env_from_base, strip_ansi,
+};
 use hostmagic_core::proxy::{
     GatewayConfig, GatewayHandle, is_gateway_running, register_with_gateway,
     unregister_from_gateway,
@@ -151,7 +153,94 @@ async fn process_manager_logs_ansi_and_isolates_env() {
         log_store: Some(store.clone()),
     });
     assert!(pm.is_quiet());
+
+    // Verify a real spawned service resolves PATH executables cleanly (not wiped by Windows Path casing).
+    let root_tmp = TempDir::new().unwrap();
+    let probe_cmd = if cfg!(windows) {
+        "where cmd"
+    } else {
+        "command -v sh"
+    };
+    let probe_svc = hostmagic_core::types::ServiceRuntimeInfo {
+        service: ServiceConfig {
+            name: "probe".into(),
+            path: ".".into(),
+            service_type: ServiceType::Custom,
+            domain: "probe.myapp.test".into(),
+            command: probe_cmd.into(),
+            port_env_var: None,
+            port: Some(41236),
+            custom_env: None,
+        },
+        port: 41236,
+        url: "http://probe.myapp.test".into(),
+        env: HashMap::new(),
+    };
+    pm.start_service(root_tmp.path(), &probe_svc, Some("myapp"))
+        .await
+        .unwrap();
+    for _ in 0..20 {
+        if !store.get("probe.myapp.test").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let probe_logs = store.get("probe.myapp.test");
+    assert!(
+        !probe_logs.is_empty(),
+        "expected spawned command to resolve executable via PATH and emit output"
+    );
     pm.stop_all().await;
+}
+
+#[test]
+fn process_env_preserves_windows_path_casing_and_hydrates_runtime_path() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let svc_dir = root.join("frontend");
+    let svc_bin = svc_dir.join("node_modules/.bin");
+    let root_bin = root.join("node_modules/.bin");
+    fs::create_dir_all(&svc_bin).unwrap();
+    fs::create_dir_all(&root_bin).unwrap();
+
+    let custom_dir = tmp.path().join("custom_toolchain");
+    let path_key = if cfg!(windows) { "Path" } else { "PATH" };
+    let mut base = HashMap::new();
+    base.insert(
+        path_key.to_string(),
+        custom_dir.to_string_lossy().to_string(),
+    );
+    base.insert(
+        if cfg!(windows) {
+            "database_url".to_string()
+        } else {
+            "DATABASE_URL".to_string()
+        },
+        "postgres://leaked".to_string(),
+    );
+
+    let resolved = resolve_command_env_from_base(base, &svc_dir, root, &HashMap::new(), None);
+
+    // Must not leave leaked DATABASE_URL or duplicate Path/PATH keys.
+    assert!(
+        !resolved
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("DATABASE_URL"))
+    );
+    let path_keys: Vec<&String> = resolved
+        .keys()
+        .filter(|k| k.eq_ignore_ascii_case("PATH"))
+        .collect();
+    assert_eq!(path_keys.len(), 1, "expected exactly one PATH/Path key");
+
+    let path_val = resolved.get(path_keys[0]).unwrap();
+    let entries: Vec<_> = std::env::split_paths(&std::ffi::OsString::from(path_val)).collect();
+    assert_eq!(entries.first(), Some(&svc_bin));
+    assert_eq!(entries.get(1), Some(&root_bin));
+    assert!(
+        entries.contains(&custom_dir),
+        "expected inherited mixed-case Path/PATH entry to be preserved, got: {path_val}"
+    );
 }
 
 #[tokio::test]
@@ -648,4 +737,191 @@ async fn hosts_discovery_finds_hostmagic_blocks_and_external_entries() {
     assert_eq!(projects[0].services[1].domain, "api.hosts-only-app.test");
 
     gw.stop().await;
+}
+
+#[tokio::test]
+async fn updater_checks_releases_verifies_sha256_and_rejects_tampered_payloads() {
+    use hostmagic_core::updater::{
+        ReleaseAssetInfo, UpdateCheckOutcome, UpdateInstallKind, check_for_updates_from_url,
+        download_and_verify_update, is_newer_version, is_safe_release_url, parse_sha256_sums,
+        select_platform_update_asset, sha256_file,
+    };
+    use std::path::Path;
+
+    assert!(is_newer_version("v1.3.0", "1.2.1"));
+    assert!(is_newer_version("1.2.1", "1.2.1-rc.1"));
+    assert!(!is_newer_version("v1.2.1", "1.2.1"));
+    assert!(!is_newer_version("v1.1.9", "1.2.0"));
+
+    assert!(is_safe_release_url(
+        "https://github.com/obeduri/hostmagic-rust/releases/latest",
+        false
+    ));
+    assert!(!is_safe_release_url("http://example.com/evil.exe", false));
+    assert!(is_safe_release_url("http://127.0.0.1:8080/test", true));
+
+    let sample_assets = vec![
+        ReleaseAssetInfo {
+            name: "../evil.exe".into(),
+            browser_download_url: "https://example.com/evil.exe".into(),
+            size: 10,
+        },
+        ReleaseAssetInfo {
+            name: "Hostmagic-1.3.0-windows-x64-setup.exe".into(),
+            browser_download_url: "https://example.com/setup.exe".into(),
+            size: 100,
+        },
+        ReleaseAssetInfo {
+            name: "Hostmagic-1.3.0-macos-universal.dmg".into(),
+            browser_download_url: "https://example.com/app.dmg".into(),
+            size: 200,
+        },
+        ReleaseAssetInfo {
+            name: "hostmagic_1.3.0_amd64.deb".into(),
+            browser_download_url: "https://example.com/app.deb".into(),
+            size: 300,
+        },
+        ReleaseAssetInfo {
+            name: "hostmagic-1.3.0-linux-x86_64.tar.gz".into(),
+            browser_download_url: "https://example.com/app.tar.gz".into(),
+            size: 250,
+        },
+    ];
+    let (win_asset, win_kind) =
+        select_platform_update_asset(&sample_assets, "windows", "x86_64", None).unwrap();
+    assert_eq!(win_asset.name, "Hostmagic-1.3.0-windows-x64-setup.exe");
+    assert_eq!(win_kind, UpdateInstallKind::WindowsInnoSetup);
+
+    let (mac_asset, mac_kind) = select_platform_update_asset(
+        &sample_assets,
+        "macos",
+        "aarch64",
+        Some(Path::new(
+            "/Applications/Hostmagic.app/Contents/MacOS/hostmagic-app",
+        )),
+    )
+    .unwrap();
+    assert_eq!(mac_asset.name, "Hostmagic-1.3.0-macos-universal.dmg");
+    assert_eq!(mac_kind, UpdateInstallKind::MacOsDmg);
+
+    let (lin_asset, lin_kind) = select_platform_update_asset(
+        &sample_assets,
+        "linux",
+        "x86_64",
+        Some(Path::new("/usr/bin/hostmagic-app")),
+    )
+    .unwrap();
+    assert_eq!(lin_asset.name, "hostmagic_1.3.0_amd64.deb");
+    assert_eq!(lin_kind, UpdateInstallKind::LinuxDeb);
+
+    let payload = b"hostmagic-mock-installer-payload-v9.9.9";
+    let tmp = TempDir::new().unwrap();
+    let hash_probe = tmp.path().join("probe.bin");
+    fs::write(&hash_probe, payload).unwrap();
+    let valid_sha = sha256_file(&hash_probe).unwrap();
+    assert_eq!(valid_sha.len(), 64);
+
+    let parsed = parse_sha256_sums(
+        &format!("{valid_sha}  Hostmagic-9.9.9-windows-x64-setup.exe\n"),
+        "Hostmagic-9.9.9-windows-x64-setup.exe",
+    );
+    assert_eq!(parsed.as_deref(), Some(valid_sha.as_str()));
+
+    let good_sums = format!(
+        "{valid_sha}  Hostmagic-9.9.9-windows-x64-setup.exe\n\
+         {valid_sha}  Hostmagic-9.9.9-macos-universal.dmg\n\
+         {valid_sha}  hostmagic_9.9.9_amd64.deb\n\
+         {valid_sha}  hostmagic-9.9.9-linux-x86_64.tar.gz\n"
+    );
+    let bad_sums = "0000000000000000000000000000000000000000000000000000000000000000  Hostmagic-9.9.9-windows-x64-setup.exe\n\
+         0000000000000000000000000000000000000000000000000000000000000000  Hostmagic-9.9.9-macos-universal.dmg\n\
+         0000000000000000000000000000000000000000000000000000000000000000  hostmagic_9.9.9_amd64.deb\n\
+         0000000000000000000000000000000000000000000000000000000000000000  hostmagic-9.9.9-linux-x86_64.tar.gz\n";
+
+    let server_base = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let srv_base_handler = server_base.clone();
+    let good_sums_c = good_sums.clone();
+    let bad_sums_c = bad_sums.to_string();
+
+    let (port, mock_task) = spawn_mock_http_server(move |req| {
+        let base = srv_base_handler.lock().unwrap().clone();
+        match req.uri().path() {
+            "/latest" => {
+                let body = serde_json::json!({
+                    "tag_name": "v9.9.9",
+                    "html_url": format!("{base}/release"),
+                    "body": "## Changes\n- Auto update support",
+                    "draft": false,
+                    "prerelease": false,
+                    "assets": [
+                        { "name": "Hostmagic-9.9.9-windows-x64-setup.exe", "browser_download_url": format!("{base}/pkg.bin"), "size": payload.len() },
+                        { "name": "Hostmagic-9.9.9-macos-universal.dmg", "browser_download_url": format!("{base}/pkg.bin"), "size": payload.len() },
+                        { "name": "hostmagic_9.9.9_amd64.deb", "browser_download_url": format!("{base}/pkg.bin"), "size": payload.len() },
+                        { "name": "hostmagic-9.9.9-linux-x86_64.tar.gz", "browser_download_url": format!("{base}/pkg.bin"), "size": payload.len() },
+                        { "name": "SHA256SUMS.txt", "browser_download_url": format!("{base}/sums-good"), "size": good_sums_c.len() }
+                    ]
+                });
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("Content-Type", "application/json")
+                    .body(Full::new(Bytes::from(body.to_string())))
+                    .unwrap()
+            }
+            "/pkg.bin" => Response::builder()
+                .status(StatusCode::OK)
+                .body(Full::new(Bytes::from_static(payload)))
+                .unwrap(),
+            "/sums-good" => Response::builder()
+                .status(StatusCode::OK)
+                .body(Full::new(Bytes::from(good_sums_c.clone())))
+                .unwrap(),
+            "/sums-bad" => Response::builder()
+                .status(StatusCode::OK)
+                .body(Full::new(Bytes::from(bad_sums_c.clone())))
+                .unwrap(),
+            _ => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        }
+    })
+    .await;
+
+    *server_base.lock().unwrap() = format!("http://127.0.0.1:{port}");
+    let api_url = format!("http://127.0.0.1:{port}/latest");
+
+    let outcome = check_for_updates_from_url(&api_url, "1.2.1", true)
+        .await
+        .unwrap();
+    let UpdateCheckOutcome::UpdateAvailable(mut avail) = outcome else {
+        panic!("expected UpdateAvailable");
+    };
+    assert_eq!(avail.version, "9.9.9");
+
+    let up_to_date = check_for_updates_from_url(&api_url, "9.9.9", true)
+        .await
+        .unwrap();
+    assert_eq!(up_to_date, UpdateCheckOutcome::UpToDate);
+
+    let updates_dir = tmp.path().join("updates");
+    let mut seen_bytes = 0;
+    let downloaded = download_and_verify_update(&avail, &updates_dir, true, |done, _total| {
+        seen_bytes = done;
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen_bytes as usize, payload.len());
+    assert!(downloaded.exists());
+    assert_eq!(fs::read(&downloaded).unwrap(), payload);
+
+    // Tampered checksum must fail and clean up partial artifacts cleanly.
+    let bad_dir = tmp.path().join("bad_updates");
+    avail.checksum_asset_url = Some(format!("http://127.0.0.1:{port}/sums-bad"));
+    let err = download_and_verify_update(&avail, &bad_dir, true, |_, _| {})
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Checksum mismatch"));
+    assert!(!bad_dir.join(&avail.asset.name).exists());
+
+    mock_task.abort();
 }
