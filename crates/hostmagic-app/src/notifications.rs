@@ -1,5 +1,8 @@
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use hostmagic_core::registry::get_registry_dir;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::fs;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::path::PathBuf;
 use std::sync::{OnceLock, mpsc};
 

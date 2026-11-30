@@ -101,18 +101,16 @@ impl HostmagicTray {
         }));
 
         let icon = load_embedded_tray_icon()?;
-        let mut builder = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
             .with_id("hostmagic-tray")
             .with_menu(Box::new(menu))
             .with_tooltip("Hostmagic — Local Domains & Reverse Proxy")
             .with_icon(icon);
 
         #[cfg(not(target_os = "macos"))]
-        {
-            // Keep right-click for the context menu and left-click/double-click to raise the window
-            // so left-clicking doesn't fight Win32 TrackPopupMenu focus.
-            builder = builder.with_menu_on_left_click(false);
-        }
+        // Keep right-click for the context menu and left-click/double-click to raise the window
+        // so left-clicking doesn't fight Win32 TrackPopupMenu focus.
+        let builder = builder.with_menu_on_left_click(false);
 
         let tray = builder.build()?;
 
