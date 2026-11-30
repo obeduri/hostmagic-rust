@@ -302,7 +302,7 @@ pub static SUPPORTED_IDES: &[IdeDefinition] = &[
         name: "Terminal",
         button_label: "Open in Terminal",
         category: IdeCategory::Terminal,
-        commands: &["wt", "powershell", "cmd"],
+        commands: &["wt", "pwsh", "powershell", "cmd"],
         is_terminal_cli: true,
         cli_command: Some(""),
     },
@@ -549,11 +549,16 @@ fn launch_terminal_session(folder_path: &Path, cli_command: Option<&str>) -> Lau
 
     #[cfg(target_os = "windows")]
     {
+        let (ps_bin, is_pwsh7) = crate::process::find_windows_powershell(None);
+        let formatted_cli = (!clean_cmd.is_empty())
+            .then(|| crate::process::format_windows_powershell_command(clean_cmd, is_pwsh7));
+
         if let Some(wt) = find_executable_in_path("wt") {
             let mut cmd = Command::new(&wt);
             cmd.args(["-d", &folder_str]);
-            if !clean_cmd.is_empty() {
-                cmd.args(["powershell.exe", "-NoExit", "-Command", clean_cmd]);
+            if let Some(ref cli_ps) = formatted_cli {
+                cmd.arg(&ps_bin)
+                    .args(["-NoLogo", "-NoExit", "-Command", cli_ps]);
             }
             if cmd
                 .stdin(Stdio::null())
@@ -579,32 +584,27 @@ fn launch_terminal_session(folder_path: &Path, cli_command: Option<&str>) -> Lau
             }
         }
 
-        let ps_cmd = if clean_cmd.is_empty() {
-            format!("Set-Location '{}'", folder_str.replace('\'', "''"))
-        } else {
-            format!(
-                "Set-Location '{}'; {}",
-                folder_str.replace('\'', "''"),
-                clean_cmd
-            )
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let escaped_folder = folder_str.replace('\'', "''");
+        let ps_cmd = match formatted_cli {
+            Some(cli_ps) => format!("Set-Location '{escaped_folder}'; {cli_ps}"),
+            None => format!("Set-Location '{escaped_folder}'"),
         };
-        if Command::new("cmd.exe")
-            .args([
-                "/c",
-                "start",
-                "powershell.exe",
-                "-NoExit",
-                "-Command",
-                &ps_cmd,
-            ])
-            .spawn()
-            .is_ok()
-        {
+        let mut fallback = Command::new(&ps_bin);
+        fallback
+            .current_dir(folder_path)
+            .args(["-NoLogo", "-NoExit", "-Command", &ps_cmd]);
+        std::os::windows::process::CommandExt::creation_flags(&mut fallback, CREATE_NEW_CONSOLE);
+        if fallback.spawn().is_ok() {
             return LaunchResult {
                 success: true,
                 ide: "terminal".to_string(),
-                message: "Opened PowerShell.".to_string(),
-                command_used: Some("powershell".to_string()),
+                message: if is_pwsh7 {
+                    "Opened PowerShell 7.".to_string()
+                } else {
+                    "Opened PowerShell.".to_string()
+                },
+                command_used: Some(if is_pwsh7 { "pwsh" } else { "powershell" }.to_string()),
                 url_scheme_used: false,
             };
         }

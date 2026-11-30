@@ -5,7 +5,8 @@ use hostmagic_core::port_killer::{
     check_and_clean_next_lock, find_process_on_port, is_process_alive,
 };
 use hostmagic_core::process::{
-    LogStore, ProcessManager, ProcessManagerOptions, resolve_command_env_from_base, strip_ansi,
+    LogStore, ProcessManager, ProcessManagerOptions, find_windows_powershell,
+    format_windows_powershell_command, resolve_command_env_from_base, strip_ansi,
 };
 use hostmagic_core::proxy::{
     GatewayConfig, GatewayHandle, is_gateway_running, register_with_gateway,
@@ -154,10 +155,10 @@ async fn process_manager_logs_ansi_and_isolates_env() {
     });
     assert!(pm.is_quiet());
 
-    // Verify a real spawned service resolves PATH executables cleanly (not wiped by Windows Path casing).
+    // Verify a real spawned service resolves PATH executables cleanly in PowerShell (not wiped by Windows Path casing).
     let root_tmp = TempDir::new().unwrap();
     let probe_cmd = if cfg!(windows) {
-        "where cmd"
+        "where.exe cmd && Write-Output $PSVersionTable.PSEdition"
     } else {
         "command -v sh"
     };
@@ -179,7 +180,7 @@ async fn process_manager_logs_ansi_and_isolates_env() {
     pm.start_service(root_tmp.path(), &probe_svc, Some("myapp"))
         .await
         .unwrap();
-    for _ in 0..20 {
+    for _ in 0..100 {
         if !store.get("probe.myapp.test").is_empty() {
             break;
         }
@@ -241,6 +242,98 @@ fn process_env_preserves_windows_path_casing_and_hydrates_runtime_path() {
         entries.contains(&custom_dir),
         "expected inherited mixed-case Path/PATH entry to be preserved, got: {path_val}"
     );
+}
+
+#[test]
+fn powershell_command_formatting_handles_quotes_and_chains() {
+    let basic = format_windows_powershell_command("bun dev", true);
+    assert!(basic.starts_with("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;"));
+    assert!(basic.ends_with(" bun dev"));
+
+    let quoted = format_windows_powershell_command(r#""C:\Program Files\bun\bun.exe" dev"#, true);
+    assert!(quoted.ends_with(r#"& "C:\Program Files\bun\bun.exe" dev"#));
+
+    let already_called = format_windows_powershell_command(r#"& "C:\tool.exe" --flag"#, false);
+    assert!(already_called.ends_with(r#"& "C:\tool.exe" --flag"#));
+    assert!(!already_called.contains("& & "));
+
+    let pwsh7_chain =
+        format_windows_powershell_command(r#"echo ok && "C:\Tools\app.exe" --run"#, true);
+    assert!(pwsh7_chain.ends_with(r#"echo ok && & "C:\Tools\app.exe" --run"#));
+
+    let tight_chain = format_windows_powershell_command(r#"echo ok&&"C:\Tools\app.exe""#, true);
+    assert!(tight_chain.ends_with(r#"echo ok&& & "C:\Tools\app.exe""#));
+
+    let legacy_chain = format_windows_powershell_command(
+        r#"echo 'a && b' && bun -e "console.log('x && y')" && "C:\Tools\app.exe" --run"#,
+        false,
+    );
+    assert!(legacy_chain.contains("'a && b'"));
+    assert!(legacy_chain.contains(r#""console.log('x && y')""#));
+    assert!(legacy_chain.contains("if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0))"));
+    assert!(legacy_chain.ends_with(r#"& "C:\Tools\app.exe" --run"#));
+}
+
+#[test]
+fn find_windows_powershell_prefers_non_windowsapps_pwsh() {
+    let tmp = TempDir::new().unwrap();
+    let winapps_dir = tmp.path().join("Microsoft").join("WindowsApps");
+    let pwsh7_dir = tmp.path().join("PowerShell").join("7");
+    let empty_dir = tmp.path().join("empty");
+    fs::create_dir_all(&winapps_dir).unwrap();
+    fs::create_dir_all(&pwsh7_dir).unwrap();
+    fs::create_dir_all(&empty_dir).unwrap();
+
+    let winapps_exe = winapps_dir.join("pwsh.exe");
+    let pwsh7_exe = pwsh7_dir.join("pwsh.exe");
+    fs::write(&winapps_exe, b"").unwrap();
+    fs::write(&pwsh7_exe, b"").unwrap();
+
+    let joined_path = std::env::join_paths([&winapps_dir, &pwsh7_dir])
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let mut env = HashMap::new();
+    env.insert("PATH".to_string(), joined_path);
+    env.insert(
+        "ProgramFiles".to_string(),
+        empty_dir.to_string_lossy().to_string(),
+    );
+    env.insert(
+        "ProgramW6432".to_string(),
+        empty_dir.to_string_lossy().to_string(),
+    );
+    env.insert(
+        "USERPROFILE".to_string(),
+        empty_dir.to_string_lossy().to_string(),
+    );
+    env.insert(
+        "LOCALAPPDATA".to_string(),
+        empty_dir.to_string_lossy().to_string(),
+    );
+    env.insert(
+        "SystemRoot".to_string(),
+        empty_dir.to_string_lossy().to_string(),
+    );
+
+    let (resolved, is_pwsh7) = find_windows_powershell(Some(&env));
+    assert_eq!(resolved, pwsh7_exe);
+    assert!(is_pwsh7);
+
+    // Falls back to legacy powershell.exe in SystemRoot when no pwsh.exe exists.
+    let legacy_dir = empty_dir
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    let legacy_exe = legacy_dir.join("powershell.exe");
+    fs::write(&legacy_exe, b"").unwrap();
+
+    env.insert("PATH".to_string(), empty_dir.to_string_lossy().to_string());
+    let (fallback, fallback_is_pwsh7) = find_windows_powershell(Some(&env));
+    assert_eq!(fallback, legacy_exe);
+    assert!(!fallback_is_pwsh7);
 }
 
 #[tokio::test]

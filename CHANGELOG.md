@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-11-30
+
+### Changed
+- **Windows PowerShell & Windows Terminal Execution:** Replaced `cmd.exe /C` service execution with PowerShell 7 (`pwsh.exe` preferred, falling back to `powershell.exe`) configured with UTF-8 console output, quoted executable call prefixing (`&`), `$PROFILE` preservation, and PowerShell 5.1 `&&` chain compatibility.
+- **Interactive Terminal Launcher:** Updated Windows terminal launching to prefer `wt.exe` (Windows Terminal) with resolved `pwsh.exe` / `powershell.exe` for CLI sessions, and direct `CREATE_NEW_CONSOLE` PowerShell spawning when Windows Terminal is absent.
+- **First Published Release with v1.3.0 Improvements:** Includes the built-in GitHub Releases auto-updater (`SHA256SUMS.txt` verified) and Windows Registry / package-manager `PATH` hydration introduced in `1.3.0`.
+
 ## [1.3.0] - 2026-11-30
 
 ### Added

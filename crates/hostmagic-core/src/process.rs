@@ -263,8 +263,10 @@ impl ProcessManager {
         );
 
         let mut cmd = if cfg!(windows) {
-            let mut c = Command::new("cmd.exe");
-            c.args(["/C", &info.service.command]);
+            let (ps_bin, is_pwsh7) = find_windows_powershell(Some(&env_map));
+            let ps_command = format_windows_powershell_command(&info.service.command, is_pwsh7);
+            let mut c = Command::new(ps_bin);
+            c.args(["-NoLogo", "-NonInteractive", "-Command", &ps_command]);
             crate::hide_tokio_command_window(&mut c);
             c
         } else {
@@ -915,4 +917,208 @@ pub fn resolve_command_env_from_base(
     set_env_ci(&mut env_map, "PATH", merged_path);
 
     env_map
+}
+
+/// Locates PowerShell on Windows, preferring PowerShell 7 (`pwsh.exe`) over legacy
+/// Windows PowerShell (`powershell.exe`). Returns `(executable_path, is_pwsh7)`.
+pub fn find_windows_powershell(env_map: Option<&HashMap<String, String>>) -> (PathBuf, bool) {
+    let env_lookup = |key: &str| -> Option<String> {
+        env_map
+            .and_then(|m| get_env_ci(m, key).map(str::to_string))
+            .or_else(|| std::env::var(key).ok())
+    };
+
+    let path_str = env_lookup("PATH")
+        .unwrap_or_else(|| build_runtime_path(std::env::var("PATH").ok().as_deref(), &[]));
+
+    let mut windows_apps_pwsh = None;
+    for dir in std::env::split_paths(&std::ffi::OsString::from(&path_str)) {
+        let candidate = dir.join("pwsh.exe");
+        if !candidate.is_file() {
+            continue;
+        }
+        if dir
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("windowsapps")
+        {
+            if windows_apps_pwsh.is_none() {
+                windows_apps_pwsh = Some(candidate);
+            }
+        } else {
+            return (candidate, true);
+        }
+    }
+
+    for base in [env_lookup("ProgramFiles"), env_lookup("ProgramW6432")]
+        .into_iter()
+        .flatten()
+    {
+        for folder in ["7", "7-preview"] {
+            let candidate = PathBuf::from(&base)
+                .join("PowerShell")
+                .join(folder)
+                .join("pwsh.exe");
+            if candidate.is_file() {
+                return (candidate, true);
+            }
+        }
+    }
+
+    if let Some(profile) = env_lookup("USERPROFILE") {
+        for segments in [
+            ["scoop", "shims", "pwsh.exe"],
+            [".dotnet", "tools", "pwsh.exe"],
+        ] {
+            let candidate = PathBuf::from(&profile)
+                .join(segments[0])
+                .join(segments[1])
+                .join(segments[2]);
+            if candidate.is_file() {
+                return (candidate, true);
+            }
+        }
+    }
+
+    if let Some(candidate) = windows_apps_pwsh {
+        return (candidate, true);
+    }
+
+    if let Some(local_app_data) = env_lookup("LOCALAPPDATA") {
+        let candidate = PathBuf::from(local_app_data)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("pwsh.exe");
+        if candidate.is_file() {
+            return (candidate, true);
+        }
+    }
+
+    if let Some(sys_root) = env_lookup("SystemRoot").or_else(|| env_lookup("windir")) {
+        let legacy = PathBuf::from(sys_root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if legacy.is_file() {
+            return (legacy, false);
+        }
+    }
+
+    (PathBuf::from("powershell.exe"), false)
+}
+
+/// Normalizes a service command string for execution in PowerShell (`pwsh.exe` or
+/// `powershell.exe`), configuring UTF-8 output encoding, prefixing `&` on quoted
+/// executable paths, and translating unquoted `&&` chains when targeting Windows
+/// PowerShell 5.1 (which lacks native `&&` pipeline chaining).
+pub fn format_windows_powershell_command(raw: &str, is_pwsh7: bool) -> String {
+    let trimmed = raw.trim();
+    const UTF8_PREFIX: &str = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;";
+    if trimmed.is_empty() {
+        return UTF8_PREFIX.to_string();
+    }
+
+    let mut body = String::with_capacity(trimmed.len() + 32);
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut at_segment_start = true;
+
+    while let Some(ch) = trimmed[i..].chars().next() {
+        let ch_len = ch.len_utf8();
+
+        if at_segment_start {
+            if ch.is_ascii_whitespace() {
+                body.push(ch);
+                i += ch_len;
+                continue;
+            }
+            if ch == '"' || ch == '\'' {
+                body.push_str("& ");
+            }
+            at_segment_start = false;
+        }
+
+        if in_single {
+            if ch == '\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    body.push_str("''");
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            body.push(ch);
+            i += ch_len;
+            continue;
+        }
+
+        if in_double {
+            if ch == '`'
+                && i + 1 < bytes.len()
+                && let Some(next) = trimmed[i + 1..].chars().next()
+            {
+                body.push(ch);
+                body.push(next);
+                i += 1 + next.len_utf8();
+                continue;
+            }
+            if ch == '"' {
+                in_double = false;
+            }
+            body.push(ch);
+            i += ch_len;
+            continue;
+        }
+
+        match ch {
+            '`' if i + 1 < bytes.len() => {
+                if let Some(next) = trimmed[i + 1..].chars().next() {
+                    body.push(ch);
+                    body.push(next);
+                    i += 1 + next.len_utf8();
+                    continue;
+                }
+            }
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '&' if bytes.get(i + 1) == Some(&b'&') => {
+                let has_trailing_ws = bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace);
+                if is_pwsh7 {
+                    body.push_str(if has_trailing_ws { "&&" } else { "&& " });
+                } else {
+                    body.push_str(
+                        "; if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) { exit 1 }; $global:LASTEXITCODE = 0;",
+                    );
+                    if !has_trailing_ws {
+                        body.push(' ');
+                    }
+                }
+                i += 2;
+                at_segment_start = true;
+                continue;
+            }
+            '|' if bytes.get(i + 1) == Some(&b'|') => {
+                let has_trailing_ws = bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace);
+                body.push_str(if has_trailing_ws { "||" } else { "|| " });
+                i += 2;
+                at_segment_start = true;
+                continue;
+            }
+            ';' => {
+                body.push(';');
+                i += 1;
+                at_segment_start = true;
+                continue;
+            }
+            _ => {}
+        }
+
+        body.push(ch);
+        i += ch_len;
+    }
+
+    format!("{UTF8_PREFIX} {body}")
 }
