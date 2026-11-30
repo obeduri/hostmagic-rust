@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command as StdCommand;
 use sysinfo::{Pid, ProcessesToUpdate, System};
+#[cfg(target_os = "windows")]
 use tokio::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

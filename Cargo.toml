@@ -11,9 +11,7 @@ version = "1.2.0"
 edition = "2024"
 license = "MIT"
 authors = ["Obed David Pérez Uri <enobe220@gmail.com>"]
-description = "Cross-platform native Rust desktop, tray, and CLI tool for local .test domains, reverse proxy, and universal OAuth 2.0"
-homepage = "https://github.com/obeduri/hostmagic"
-repository = "https://github.com/obeduri/hostmagic"
+repository = "https://github.com/obeduri/hostmagic-rust"
 keywords = ["reverse-proxy", "localhost", "oauth2", "hosts", "dev-tools"]
 categories = ["development-tools", "network-programming", "command-line-utilities"]
 

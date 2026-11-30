@@ -252,7 +252,7 @@ impl AppMenuBar {
                     version: Some(env!("CARGO_PKG_VERSION").into()),
                     authors: Some(vec!["Obed David Pérez Uri".into()]),
                     license: Some("MIT".into()),
-                    website: Some("https://github.com/obeduri/hostmagic".into()),
+                    website: Some("https://github.com/obeduri/hostmagic-rust".into()),
                     ..Default::default()
                 }),
             ))?;

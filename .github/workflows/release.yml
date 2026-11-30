@@ -24,14 +24,14 @@ jobs:
             artifact: windows-x86_64
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact: macos-arm64
+            artifact: macos-universal
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact: linux-x86_64
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Linux desktop dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -42,6 +42,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
 
@@ -83,15 +84,15 @@ jobs:
             Copy-Item "packaging/windows/Output/*.exe" $distDir
           }
 
-      - name: Package macOS .app / .dmg & CLI archive
+      - name: Package macOS Universal .app / .dmg & CLI archive
         if: matrix.os == 'macos-latest'
-        run: bash packaging/macos/build_dmg.sh
+        run: bash packaging/macos/build_dmg.sh --universal
 
       - name: Package Linux .deb & archive
         if: matrix.os == 'ubuntu-latest'
         run: bash packaging/linux/build_packages.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hostmagic-${{ matrix.artifact }}
           path: |
@@ -109,21 +110,61 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Flatten release assets & compute checksums
+      - name: Flatten release assets, compute checksums & generate release notes
         run: |
           mkdir -p release-files
           find release-assets -type f \( -name '*.zip' -o -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.tar.gz' \) -exec mv -t release-files {} +
           cd release-files
           sha256sum * > SHA256SUMS.txt
           ls -la
+          cd ..
+
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          {
+            echo "## Hostmagic ${TAG}"
+            echo ""
+            echo "Pure-Rust native desktop, system tray, and CLI tool for local \`.test\` domains, zero-conflict ephemeral ports, WebSocket HMR reverse proxying, and Universal OAuth 2.0 bridging."
+            echo ""
+            echo "### Installers & Downloads"
+            echo ""
+            echo "| Platform | Package | Format | Notes |"
+            echo "| --- | --- | --- | --- |"
+            echo "| **Windows (x86_64)** | \`Hostmagic-${VER}-windows-x64-setup.exe\` | Inno Setup Installer | Installs Desktop App, \`hostmagic\` / \`hm\` CLI, \`PATH\`, and \`hostmagic://\` |"
+            echo "| **Windows (x86_64)** | \`Hostmagic-${VER}-windows-x86_64.zip\` | Portable Archive | Standalone binaries (\`hostmagic-app.exe\`, \`hostmagic.exe\`, \`hm.exe\`) |"
+            echo "| **macOS (Apple Silicon & Intel)** | \`Hostmagic-${VER}-macos-universal.dmg\` | Universal DMG | Drag \`Hostmagic.app\` to Applications (includes \`hostmagic\` / \`hm\` CLI) |"
+            echo "| **macOS (Apple Silicon & Intel)** | \`hostmagic-${VER}-macos-universal-cli.tar.gz\` | CLI Archive | Standalone universal \`hostmagic\` & \`hm\` CLI binaries |"
+            echo "| **Linux (x86_64)** | \`hostmagic_${VER}_amd64.deb\` | Debian / Ubuntu Package | Desktop + CLI + \`setcap 'cap_net_bind_service=+ep'\` for port 80 |"
+            echo "| **Linux (x86_64)** | \`hostmagic-${VER}-linux-x86_64.tar.gz\` | Portable Archive | Binaries, \`.desktop\`, and icon |"
+            echo "| **Checksums** | \`SHA256SUMS.txt\` | SHA-256 | Verify downloads with \`sha256sum -c SHA256SUMS.txt\` |"
+            echo ""
+            echo "### Quick Install Notes"
+            echo ""
+            echo "- **Windows:** Run \`Hostmagic-${VER}-windows-x64-setup.exe\` (per-user install, no admin required until modifying \`hosts\`)."
+            echo "- **macOS:** Open \`Hostmagic-${VER}-macos-universal.dmg\` and drag **Hostmagic** into **Applications**. If macOS Gatekeeper warns on an ad-hoc signed build, run \`xattr -cr /Applications/Hostmagic.app\`."
+            echo "- **Linux (Debian/Ubuntu):** Install with \`sudo apt install ./hostmagic_${VER}_amd64.deb\`."
+            echo ""
+            if [ -f CHANGELOG.md ]; then
+              SECTION="$(awk -v ver="## [${VER}]" 'index($0, ver)==1{flag=1; next} /^## \[/{flag=0} flag' CHANGELOG.md)"
+              if [ -n "$SECTION" ]; then
+                echo "### Changelog"
+                echo "$SECTION"
+                echo ""
+              fi
+            fi
+          } > release-notes.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
+          name: "Hostmagic ${GITHUB_REF_NAME}"
+          body_path: release-notes.md
           files: release-files/*
           generate_release_notes: true

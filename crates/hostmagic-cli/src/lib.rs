@@ -487,7 +487,9 @@ async fn cmd_init(yes: bool, name_opt: Option<String>, tld_opt: Option<String>) 
     }
 
     let config = HostmagicConfig {
-        schema: Some("https://raw.githubusercontent.com/obeduri/hostmagic/main/schema.json".into()),
+        schema: Some(
+            "https://raw.githubusercontent.com/obeduri/hostmagic-rust/main/schema.json".into(),
+        ),
         name: project_name.clone(),
         tld: Some(tld),
         autostart: existing.as_ref().and_then(|e| e.autostart),

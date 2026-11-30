@@ -9,9 +9,12 @@ use hostmagic_core::hosts::{
 use hostmagic_core::ide::launch_ide;
 use hostmagic_core::port::allocate_unique_ports;
 use hostmagic_core::port_killer::{check_and_clean_next_lock, is_process_alive};
+#[cfg(target_os = "macos")]
+use hostmagic_core::privileges::enable_macos_pfctl_redirect;
+#[cfg(target_os = "linux")]
+use hostmagic_core::privileges::setup_linux_setcap;
 use hostmagic_core::privileges::{
-    Port80Capability, disable_macos_pfctl_redirect, enable_macos_pfctl_redirect,
-    inspect_port80_capability, setup_linux_setcap,
+    Port80Capability, disable_macos_pfctl_redirect, inspect_port80_capability,
 };
 use hostmagic_core::process::{LogEvent, LogStore};
 use hostmagic_core::proxy::{
@@ -547,7 +550,9 @@ fn init_or_add_project_local(folder: &Path) -> anyhow::Result<HostmagicConfig> {
     }
 
     let config = HostmagicConfig {
-        schema: Some("https://raw.githubusercontent.com/obeduri/hostmagic/main/schema.json".into()),
+        schema: Some(
+            "https://raw.githubusercontent.com/obeduri/hostmagic-rust/main/schema.json".into(),
+        ),
         name: proj_name,
         tld: Some(tld),
         autostart: None,
@@ -995,8 +1000,7 @@ async fn backend_actor(
                         }
                         #[cfg(target_os = "windows")]
                         {
-                            let _ = setup_linux_setcap(Path::new("")).await;
-                            let _ = enable_macos_pfctl_redirect(80).await;
+                            // Direct bind is supported on Windows when port 80 is free.
                         }
                         refresh_snapshot_state(&snapshot, &primary_gw).await;
                     }

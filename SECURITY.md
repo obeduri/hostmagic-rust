@@ -21,7 +21,7 @@ Hostmagic is a local development tool that interacts with privileged OS surfaces
 
 Please **do not** report security vulnerabilities through public GitHub issues.
 
-Instead, report them privately via [GitHub Security Advisories](https://github.com/obeduri/hostmagic/security/advisories/new) or email the maintainer (`enobe220@gmail.com`) with:
+Instead, report them privately via [GitHub Security Advisories](https://github.com/obeduri/hostmagic-rust/security/advisories/new) or email the maintainer (`enobe220@gmail.com`) with:
 - A description of the issue and affected component (`hostmagic-core`, `hostmagic-app`, `hostmagic-cli`, or packaging scripts)
 - Steps to reproduce or a minimal proof of concept
 - Affected OS and version (`hm --version`)

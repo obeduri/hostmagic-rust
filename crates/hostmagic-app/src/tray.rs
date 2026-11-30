@@ -1,7 +1,9 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(not(target_os = "macos"))]
+use tray_icon::MouseButtonState;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 static MENU_EVENT_BUS: OnceLock<Mutex<(egui::Context, Vec<Sender<MenuEvent>>)>> = OnceLock::new();
 

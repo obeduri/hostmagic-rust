@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{OnceLock, mpsc};
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/icons/hostmagic.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +62,7 @@ pub fn build_windows_toast_xml(
     format!("<toast><visual><binding template=\"ToastGeneric\">{inner}</binding></visual></toast>")
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn ensure_disk_icon_path() -> Option<PathBuf> {
     let dir = get_registry_dir();
     if fs::create_dir_all(&dir).is_err() {

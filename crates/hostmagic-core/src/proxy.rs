@@ -1104,7 +1104,7 @@ impl GatewayState {
 
         let config = HostmagicConfig {
             schema: Some(
-                "https://raw.githubusercontent.com/obeduri/hostmagic/main/schema.json".into(),
+                "https://raw.githubusercontent.com/obeduri/hostmagic-rust/main/schema.json".into(),
             ),
             name: default_name.clone(),
             tld: Some(tld),

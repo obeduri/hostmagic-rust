@@ -551,7 +551,7 @@ pub fn open_hosts_file(
             .arg(&hosts_path)
             .spawn()
             .context("Failed to launch default TextEdit opener")?;
-        return Ok((hosts_path, "Default Text Editor".to_string()));
+        Ok((hosts_path, "Default Text Editor".to_string()))
     }
 
     #[cfg(target_os = "linux")]

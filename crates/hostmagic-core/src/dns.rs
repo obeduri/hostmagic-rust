@@ -1,13 +1,10 @@
 use tokio::process::Command;
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 fn hide_window(cmd: &mut Command) {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
-
-#[cfg(not(windows))]
-fn hide_window(_cmd: &mut Command) {}
 
 /// Flushes the OS DNS resolver cache so newly written `hosts` domains resolve immediately.
 pub async fn flush_dns_cache() -> bool {
@@ -28,7 +25,7 @@ pub async fn flush_dns_cache() -> bool {
             .args(["-HUP", "mDNSResponder"])
             .status()
             .await;
-        return ok;
+        ok
     }
 
     #[cfg(target_os = "linux")]
@@ -49,7 +46,7 @@ pub async fn flush_dns_cache() -> bool {
         {
             return true;
         }
-        return false;
+        false
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]

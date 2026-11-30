@@ -2,6 +2,7 @@ use crate::registry::get_registry_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,10 +251,9 @@ pub fn enable_autostart() -> Result<(), String> {
 }
 
 pub fn disable_autostart() -> Result<(), String> {
-    let reg_dir = get_registry_dir();
-
     #[cfg(target_os = "windows")]
     {
+        let reg_dir = get_registry_dir();
         let _ = Command::new("reg")
             .args([
                 "delete",
@@ -296,7 +296,6 @@ pub fn disable_autostart() -> Result<(), String> {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
-        let _ = reg_dir;
         Err("Unsupported platform".to_string())
     }
 }

@@ -3,8 +3,8 @@
   <h1>Hostmagic</h1>
   <p><strong>Local <code>.test</code> domains, zero-conflict ephemeral ports, HTTP/WebSocket reverse proxying, and Universal OAuth 2.0 bridging — 100% pure Rust.</strong></p>
   <p>
-    <a href="https://github.com/obeduri/hostmagic/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/obeduri/hostmagic/release.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
-    <img src="https://img.shields.io/badge/version-1.2.0-d93200?style=flat-square" alt="Version 1.2.0" />
+    <a href="https://github.com/obeduri/hostmagic-rust/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/obeduri/hostmagic-rust/release.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
+    <a href="https://github.com/obeduri/hostmagic-rust/releases"><img src="https://img.shields.io/github/v/release/obeduri/hostmagic-rust?style=flat-square&color=d93200&label=release" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/rust-2024%20edition-0a0a0a?style=flat-square&logo=rust" alt="Rust Edition 2024" />
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-4a4a45?style=flat-square" alt="Platforms" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0e6b3a?style=flat-square" alt="MIT License" /></a>
@@ -76,10 +76,10 @@ Both `hostmagic` and the short `hm` binary are included:
 ## Installation
 
 ### Prebuilt Binaries
-Download the installer or archive for your platform from the [GitHub Releases](https://github.com/obeduri/hostmagic/releases) page:
+Download the installer or archive for your platform from the [GitHub Releases](https://github.com/obeduri/hostmagic-rust/releases) page:
 
 - **Windows (`x86_64`):** `Hostmagic-<version>-windows-x64-setup.exe` (Inno Setup installer registering `hostmagic-app`, `hostmagic`, `hm`, `PATH`, and `hostmagic://`) or portable `.zip`.
-- **macOS (`arm64`):** `Hostmagic-<version>-macos-arm64.dmg` containing `Hostmagic.app` (plus CLI archive `.tar.gz`).
+- **macOS (Apple Silicon & Intel):** `Hostmagic-<version>-macos-universal.dmg` containing `Hostmagic.app` (plus universal CLI archive `.tar.gz`).
 - **Linux (`x86_64`):** `hostmagic_<version>_amd64.deb` (grants `cap_net_bind_service=+ep` on install so `:80` works without root) or portable `.tar.gz`.
 
 ### Building from Source
@@ -127,7 +127,7 @@ cargo run -p hostmagic-cli --bin hm -- --help
 3. **Example `.hostmagic.json`:**
    ```json
    {
-     "$schema": "https://raw.githubusercontent.com/obeduri/hostmagic/main/schema.json",
+     "$schema": "https://raw.githubusercontent.com/obeduri/hostmagic-rust/main/schema.json",
      "name": "acme",
      "tld": "test",
      "autostart": false,

@@ -488,7 +488,7 @@ impl HostmagicDesktopApp {
                 self.backend.send(AppCommand::SaveAppSettings(next));
             }
             MenuAction::OpenGitHub => {
-                let _ = open::that("https://github.com/obeduri/hostmagic");
+                let _ = open::that("https://github.com/obeduri/hostmagic-rust");
             }
             MenuAction::OpenAbout => {
                 self.active_modal = Some(ActiveModal::About);
@@ -2433,14 +2433,14 @@ impl HostmagicDesktopApp {
                         ui.horizontal(|ui| {
                             if ui
                                 .link(
-                                    RichText::new("github.com/obeduri/hostmagic")
+                                    RichText::new("github.com/obeduri/hostmagic-rust")
                                         .monospace()
                                         .size(12.0)
                                         .color(p.accent),
                                 )
                                 .clicked()
                             {
-                                let _ = open::that("https://github.com/obeduri/hostmagic");
+                                let _ = open::that("https://github.com/obeduri/hostmagic-rust");
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if primary_btn(ui, "Close", p).clicked() {

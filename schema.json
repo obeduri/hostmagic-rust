@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/obeduri/hostmagic/main/schema.json",
+  "$id": "https://raw.githubusercontent.com/obeduri/hostmagic-rust/main/schema.json",
   "title": "Hostmagic Project Configuration",
   "description": "Configuration schema for .hostmagic.json project files.",
   "type": "object",

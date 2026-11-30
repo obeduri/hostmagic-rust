@@ -38,7 +38,7 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: Obed David Perez Uri <enobe220@gmail.com>
-Homepage: https://github.com/obeduri/hostmagic
+Homepage: https://github.com/obeduri/hostmagic-rust
 Depends: libc6, libgl1, libxkbcommon0, libdbus-1-3
 Recommends: libcap2-bin
 Description: Native Rust desktop, tray, and CLI tool for local .test domains and OAuth 2.0

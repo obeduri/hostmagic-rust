@@ -67,7 +67,7 @@ pub async fn setup_linux_setcap(exe_path: &Path) -> Result<()> {
                 "Granting cap_net_bind_service via pkexec failed or was cancelled."
             ));
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -100,7 +100,7 @@ pub async fn enable_macos_pfctl_redirect(internal_port: u16) -> Result<()> {
                 "macOS port 80 pfctl activation cancelled or failed."
             ));
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(target_os = "macos"))]
