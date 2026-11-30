@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Hostmagic Desktop or CLI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in the details below so we can reproduce and fix it quickly.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Desktop / System Tray App (hostmagic-app)
+        - CLI (hostmagic / hm)
+        - Reverse Proxy / OAuth 2.0 Bridge
+        - Hosts Sync / DNS / Privileges
+        - Service / Monorepo Detector
+        - Packaging / Installer
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (Ubuntu / Debian)
+        - Linux (Other)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Hostmagic Version
+      description: Output of `hm --version` or shown in About Hostmagic
+      placeholder: "1.2.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `hm init` in ...
+        2. Run `hm dev`
+        3. Open http://my-app.test
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or config (optional)
+      description: Paste any relevant terminal output, Live Logs modal output, or `.hostmagic.json` (redact any secrets).
+      render: shell

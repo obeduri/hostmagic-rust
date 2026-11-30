@@ -1,0 +1,36 @@
+[package]
+name = "hostmagic-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+description = "Cross-platform native CLI for Hostmagic (.test domains, reverse proxy, and OAuth 2.0 bridge)"
+
+[[bin]]
+name = "hostmagic"
+path = "src/bin/hostmagic.rs"
+
+[[bin]]
+name = "hm"
+path = "src/bin/hm.rs"
+
+[dependencies]
+hostmagic-core = { path = "../hostmagic-core" }
+tokio = { workspace = true }
+clap = { workspace = true }
+dialoguer = { workspace = true }
+crossterm = { workspace = true }
+anyhow = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.20"

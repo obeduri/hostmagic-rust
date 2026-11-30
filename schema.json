@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/obeduri/hostmagic/main/schema.json",
+  "title": "Hostmagic Project Configuration",
+  "description": "Configuration schema for .hostmagic.json project files.",
+  "type": "object",
+  "required": ["name", "services"],
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "URI to the Hostmagic JSON Schema."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9-]+$",
+      "description": "Project slug used for default .test domains and hosts block markers."
+    },
+    "tld": {
+      "type": "string",
+      "default": "test",
+      "minLength": 1,
+      "description": "Top-level domain for generated local routes (defaults to 'test')."
+    },
+    "autostart": {
+      "type": "boolean",
+      "description": "Automatically start this project when the Hostmagic Gateway starts."
+    },
+    "icon": {
+      "type": "string",
+      "enum": [
+        "box",
+        "globe",
+        "server",
+        "database",
+        "cpu",
+        "layout",
+        "layers",
+        "terminal",
+        "code",
+        "zap",
+        "cloud",
+        "shield",
+        "smartphone",
+        "shopping-bag",
+        "activity",
+        "compass",
+        "folder",
+        "star",
+        "rocket",
+        "coffee",
+        "tool",
+        "feather",
+        "monitor",
+        "lock"
+      ],
+      "description": "Project icon identifier displayed in Hostmagic Desktop."
+    },
+    "color": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+      "description": "Accent hex color for the project card in Hostmagic Desktop."
+    },
+    "services": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "required": ["name", "path", "type", "domain", "command"],
+        "additionalProperties": true,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Service display name."
+          },
+          "path": {
+            "type": "string",
+            "description": "Relative directory path from project root (use '.' for root)."
+          },
+          "type": {
+            "type": "string",
+            "enum": ["frontend", "backend", "custom"],
+            "description": "Service role used for environment injection and CORS/OAuth defaults."
+          },
+          "domain": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Local domain routed to this service (e.g. myapp.test)."
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Command executed to start the service."
+          },
+          "portEnvVar": {
+            "type": "string",
+            "description": "Optional extra environment variable name receiving the assigned port (in addition to PORT)."
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Assigned internal loopback port (typically 40000-65535)."
+          },
+          "customEnv": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Additional environment variables injected into this service process."
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,129 @@
+name: CI & Cross-Platform Release
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: windows-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: macos-arm64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: linux-x86_64
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libdbus-1-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Verify documentation builds
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Package Windows ZIP & Inno Setup installer
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $distDir = "dist/windows"
+          $stageDir = "$distDir/stage"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item target/release/hostmagic-app.exe, target/release/hostmagic.exe, target/release/hm.exe, LICENSE, README.md $stageDir
+          Compress-Archive -Path "$stageDir/*" -DestinationPath "$distDir/Hostmagic-$version-windows-x86_64.zip" -Force
+          Remove-Item -Recurse -Force $stageDir
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (Test-Path $iscc) {
+            & $iscc "/DAppVersion=$version" "packaging/windows/hostmagic.iss"
+            Copy-Item "packaging/windows/Output/*.exe" $distDir
+          }
+
+      - name: Package macOS .app / .dmg & CLI archive
+        if: matrix.os == 'macos-latest'
+        run: bash packaging/macos/build_dmg.sh
+
+      - name: Package Linux .deb & archive
+        if: matrix.os == 'ubuntu-latest'
+        run: bash packaging/linux/build_packages.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hostmagic-${{ matrix.artifact }}
+          path: |
+            dist/**/*.zip
+            dist/**/*.exe
+            dist/**/*.dmg
+            dist/**/*.deb
+            dist/**/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build-and-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Flatten release assets & compute checksums
+        run: |
+          mkdir -p release-files
+          find release-assets -type f \( -name '*.zip' -o -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.tar.gz' \) -exec mv -t release-files {} +
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+          ls -la
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
+          generate_release_notes: true

@@ -1,0 +1,16 @@
+/target/
+/dist/
+/packaging/windows/Output/
+**/*.rs.bk
+*.pdb
+*.exe
+*.msi
+*.dmg
+*.deb
+*.AppImage
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.hostmagic.json
+*.log

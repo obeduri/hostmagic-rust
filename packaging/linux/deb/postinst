@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if command -v setcap >/dev/null 2>&1; then
+  setcap 'cap_net_bind_service=+ep' /usr/bin/hostmagic-app || true
+  setcap 'cap_net_bind_service=+ep' /usr/bin/hostmagic || true
+  setcap 'cap_net_bind_service=+ep' /usr/bin/hm || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /usr/share/applications || true
+fi

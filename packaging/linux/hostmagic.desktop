@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hostmagic
+Comment=Local .test domains, reverse proxy, and OAuth 2.0 bridge
+Exec=/usr/bin/hostmagic-app %u
+Icon=hostmagic
+Terminal=false
+Categories=Development;Network;
+MimeType=x-scheme-handler/hostmagic;
