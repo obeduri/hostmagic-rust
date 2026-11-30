@@ -76,7 +76,7 @@ pub fn save_registry(registry: &GlobalRegistry) -> Result<()> {
 }
 
 fn canonical_path_string(p: &Path) -> String {
-    fs::canonicalize(p)
+    crate::canonicalize_clean(p)
         .unwrap_or_else(|_| p.to_path_buf())
         .to_string_lossy()
         .to_string()

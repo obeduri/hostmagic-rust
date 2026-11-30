@@ -524,7 +524,7 @@ fn resolve_logs_for_target(
 }
 
 fn init_or_add_project_local(folder: &Path) -> anyhow::Result<HostmagicConfig> {
-    let resolved = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let resolved = hostmagic_core::canonicalize_clean(folder).unwrap_or_else(|_| folder.to_path_buf());
     if !resolved.exists() {
         return Err(anyhow::anyhow!(
             "Directory not found: {}",

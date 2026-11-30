@@ -22,6 +22,25 @@ pub fn crate_version() -> &'static str {
     HOSTMAGIC_VERSION
 }
 
+/// Like `std::fs::canonicalize`, but on Windows strips the verbatim `\\?\`
+/// (and `\\?\UNC\`) prefix so paths stay usable by Node/Next.js and other tools.
+pub fn canonicalize_clean<P: AsRef<std::path::Path>>(p: P) -> std::io::Result<std::path::PathBuf> {
+    let resolved = std::fs::canonicalize(p)?;
+    Ok(strip_verbatim_prefix(&resolved))
+}
+
+/// Removes a Windows verbatim `\\?\` prefix from a path, if present.
+pub fn strip_verbatim_prefix(p: &std::path::Path) -> std::path::PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return std::path::PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return std::path::PathBuf::from(rest);
+    }
+    p.to_path_buf()
+}
+
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

@@ -856,7 +856,7 @@ impl GatewayState {
     async fn start_project_by_name_or_path(&self, name_or_path: &str) -> Result<String> {
         let known = get_known_projects_with(&self.config.registry_dir, None, None);
         let query = name_or_path.trim().to_ascii_lowercase();
-        let resolved_query = fs::canonicalize(name_or_path)
+        let resolved_query = crate::canonicalize_clean(name_or_path)
             .unwrap_or_else(|_| PathBuf::from(name_or_path))
             .to_string_lossy()
             .to_ascii_lowercase();
@@ -864,7 +864,7 @@ impl GatewayState {
         let target = known.into_iter().find(|p| {
             p.name.to_ascii_lowercase() == query
                 || (!p.path.is_empty()
-                    && fs::canonicalize(&p.path)
+                    && crate::canonicalize_clean(&p.path)
                         .unwrap_or_else(|_| PathBuf::from(&p.path))
                         .to_string_lossy()
                         .to_ascii_lowercase()
@@ -1014,7 +1014,7 @@ impl GatewayState {
         folder_path: &Path,
         suggested_domain: Option<&str>,
     ) -> Result<String> {
-        let resolved = fs::canonicalize(folder_path).unwrap_or_else(|_| folder_path.to_path_buf());
+        let resolved = crate::canonicalize_clean(folder_path).unwrap_or_else(|_| folder_path.to_path_buf());
         if !resolved.exists() {
             return Err(anyhow!("Directory not found: {}", resolved.display()));
         }
@@ -2159,7 +2159,7 @@ async fn handle_api_request(
                 json!({ "error": "Directory path is required" }),
             );
         };
-        let resolved = fs::canonicalize(raw_path).unwrap_or_else(|_| PathBuf::from(raw_path));
+        let resolved = crate::canonicalize_clean(raw_path).unwrap_or_else(|_| PathBuf::from(raw_path));
         let cfg_path = resolved.join(".hostmagic.json");
         if !cfg_path.exists() {
             return json_response(
