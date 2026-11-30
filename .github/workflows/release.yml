@@ -164,7 +164,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          name: "Hostmagic ${GITHUB_REF_NAME}"
+          name: "Hostmagic ${{ github.ref_name }}"
           body_path: release-notes.md
           files: release-files/*
           generate_release_notes: true
