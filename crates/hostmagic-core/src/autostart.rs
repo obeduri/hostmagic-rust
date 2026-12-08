@@ -31,6 +31,30 @@ fn discover_app_and_cli_binaries() -> (Option<PathBuf>, Option<PathBuf>) {
     #[allow(unused_mut)]
     let mut app = find_sibling_binary("hostmagic-app");
     if app.is_none() {
+        #[cfg(target_os = "windows")]
+        {
+            for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramW6432"] {
+                if let Ok(base) = std::env::var(var) {
+                    let candidate = PathBuf::from(&base)
+                        .join("Programs")
+                        .join("Hostmagic")
+                        .join("hostmagic-app.exe");
+                    if candidate.is_file() {
+                        app = Some(candidate);
+                        break;
+                    }
+                    if var != "LOCALAPPDATA" {
+                        let direct = PathBuf::from(&base)
+                            .join("Hostmagic")
+                            .join("hostmagic-app.exe");
+                        if direct.is_file() {
+                            app = Some(direct);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             let mac_app = PathBuf::from("/Applications/Hostmagic.app/Contents/MacOS/hostmagic-app");
@@ -125,13 +149,33 @@ pub fn windows_hkcu_value_exists(subkey: &str, value_name: &str) -> bool {
     crate::win_reg_value_exists(crate::WinRegRoot::CurrentUser, subkey, value_name)
 }
 
+#[cfg(target_os = "windows")]
+const WINDOWS_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const WINDOWS_STARTUP_APPROVED_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+/// Returns `true` when Windows Task Manager / Settings Startup Apps marks `bytes` as disabled
+/// (odd first byte such as `0x03`, vs `0x02` for enabled).
+pub fn is_windows_startup_approved_disabled(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(|b| b & 0x01 == 1)
+}
+
 pub fn is_autostart_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
-        windows_hkcu_value_exists(
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
+        if !windows_hkcu_value_exists(WINDOWS_RUN_SUBKEY, "Hostmagic") {
+            return false;
+        }
+        if let Some(bytes) = crate::win_reg_read_binary(
+            crate::WinRegRoot::CurrentUser,
+            WINDOWS_STARTUP_APPROVED_SUBKEY,
             "Hostmagic",
-        )
+        ) && is_windows_startup_approved_disabled(&bytes)
+        {
+            return false;
+        }
+        true
     }
 
     #[cfg(target_os = "macos")]
@@ -173,13 +217,15 @@ pub fn enable_autostart() -> Result<(), String> {
             format!("\"{}\" {}", args[0], args[1..].join(" "))
         } else {
             // CLI-only fallback: hide console via powershell WindowStyle Hidden
+            let (ps_bin, _) = crate::process::find_windows_powershell(None);
             let cli_cmd = format!(
                 "& '{}' {}",
                 args[0].replace('\'', "''"),
                 args[1..].join(" ")
             );
             format!(
-                "powershell.exe -NoProfile -WindowStyle Hidden -Command \"{}\"",
+                "\"{}\" -NoProfile -WindowStyle Hidden -Command \"{}\"",
+                ps_bin.display(),
                 cli_cmd.replace('"', "\\\"")
             )
         };
@@ -198,11 +244,34 @@ pub fn enable_autostart() -> Result<(), String> {
         ]);
         crate::hide_command_window(&mut reg_cmd);
         let status = reg_cmd.status().map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("Failed to register HKCU Run entry".to_string())
+        if !status.success() {
+            return Err("Failed to register HKCU Run entry".to_string());
         }
+
+        // If Windows Task Manager previously disabled Hostmagic in StartupApproved\Run,
+        // re-approve it so Windows actually launches it at sign-in.
+        if let Some(bytes) = crate::win_reg_read_binary(
+            crate::WinRegRoot::CurrentUser,
+            WINDOWS_STARTUP_APPROVED_SUBKEY,
+            "Hostmagic",
+        ) && is_windows_startup_approved_disabled(&bytes)
+        {
+            let mut approve_cmd = Command::new("reg");
+            approve_cmd.args([
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+                "/v",
+                "Hostmagic",
+                "/t",
+                "REG_BINARY",
+                "/d",
+                "020000000000000000000000",
+                "/f",
+            ]);
+            crate::hide_command_window(&mut approve_cmd);
+            let _ = approve_cmd.status();
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -215,6 +284,7 @@ pub fn enable_autostart() -> Result<(), String> {
         fs::write(&plist_path, plist).map_err(|e| e.to_string())?;
         let _ = Command::new("launchctl")
             .arg("load")
+            .arg("-w")
             .arg(&plist_path)
             .status();
         Ok(())

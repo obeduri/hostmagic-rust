@@ -20,6 +20,7 @@ use egui::{
 };
 use hostmagic_core::ide::{IdeCategory, IdeDefinition, supported_ides};
 use hostmagic_core::privileges::Port80Capability;
+use hostmagic_core::tunnel::TunnelState;
 use hostmagic_core::types::{AppSettings, AppTheme, DashboardProjectInfo, ServiceType};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -57,7 +58,6 @@ enum ActiveModal {
     Preferences {
         gateway_port: String,
         oauth_port: String,
-        close_to_tray: bool,
         start_minimized: bool,
         auto_check_updates: bool,
     },
@@ -70,6 +70,10 @@ enum ActiveModal {
     },
     About,
     Update,
+    TunnelSetup {
+        project_name: String,
+        slug_input: String,
+    },
 }
 
 pub struct HostmagicDesktopApp {
@@ -141,7 +145,6 @@ impl HostmagicDesktopApp {
         self.active_modal = Some(ActiveModal::Preferences {
             gateway_port: settings.gateway_port.to_string(),
             oauth_port: settings.oauth_port.to_string(),
-            close_to_tray: settings.close_to_tray,
             start_minimized: settings.start_minimized,
             auto_check_updates: settings.auto_check_updates,
         });
@@ -197,6 +200,12 @@ impl HostmagicDesktopApp {
         self.active_modal = Some(ActiveModal::Update);
         self.render_dashboard_ui(ui, &snap);
 
+        self.active_modal = Some(ActiveModal::TunnelSetup {
+            project_name: "demo".into(),
+            slug_input: "demo".into(),
+        });
+        self.render_dashboard_ui(ui, &snap);
+
         self.active_modal = Some(ActiveModal::ConfirmDeleteProject {
             project_name: "demo".into(),
             icon: "globe".into(),
@@ -228,23 +237,18 @@ impl HostmagicDesktopApp {
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context, snap: &AppSnapshot) {
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.force_quit
-            && !self.shutting_down
-            && !snap.quit_ready
-        {
-            if snap.settings.close_to_tray && self.tray.is_some() {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            } else {
-                self.shutting_down = true;
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.backend.send(AppCommand::Shutdown);
-            }
+        if !ctx.input(|i| i.viewport().close_requested()) || self.force_quit || snap.quit_ready {
+            return;
         }
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if !self.shutting_down {
+            self.shutting_down = true;
+            self.backend.send(AppCommand::Shutdown);
+        }
+        ctx.request_repaint();
     }
 
-    fn sync_tray_and_wake_events(&mut self, ctx: &egui::Context) {
+    pub fn sync_tray_and_wake_events(&mut self, ctx: &egui::Context) {
         let snap = self.snapshot_clone();
         self.ensure_theme_applied(ctx, snap.settings.theme);
         self.handle_close_request(ctx, &snap);
@@ -295,6 +299,7 @@ impl HostmagicDesktopApp {
                             self.shutting_down = true;
                             self.backend.send(AppCommand::Shutdown);
                         }
+                        ctx.request_repaint();
                     }
                 }
             }
@@ -335,6 +340,7 @@ impl HostmagicDesktopApp {
         if snap.quit_ready && !self.headless_mode {
             self.force_quit = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
+            ctx.request_repaint();
         }
     }
 
@@ -431,7 +437,7 @@ impl HostmagicDesktopApp {
                 self.open_preferences_modal(&snap.settings);
             }
             MenuAction::MinimizeOrHide => {
-                if snap.settings.close_to_tray && self.tray.is_some() {
+                if self.tray.is_some() {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 } else {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -443,6 +449,7 @@ impl HostmagicDesktopApp {
                     self.shutting_down = true;
                     self.backend.send(AppCommand::Shutdown);
                 }
+                ctx.request_repaint();
             }
             MenuAction::FocusSearch => {
                 self.focus_search = true;
@@ -482,11 +489,6 @@ impl HostmagicDesktopApp {
             MenuAction::ToggleAutostart => {
                 self.backend
                     .send(AppCommand::ToggleAutostart(!snap.autostart_enabled));
-            }
-            MenuAction::ToggleCloseToTray => {
-                let mut next = snap.settings.clone();
-                next.close_to_tray = !next.close_to_tray;
-                self.backend.send(AppCommand::SaveAppSettings(next));
             }
             MenuAction::ToggleStartMinimized => {
                 let mut next = snap.settings.clone();
@@ -1252,7 +1254,7 @@ impl HostmagicDesktopApp {
                     });
 
                     let right_reserve = if is_running {
-                        180.0
+                        218.0
                     } else if proj.path.is_empty() {
                         112.0
                     } else {
@@ -1412,6 +1414,57 @@ impl HostmagicDesktopApp {
                                     name: proj.name.clone(),
                                 });
                             }
+
+                            let tunnel_key = proj.name.trim().to_ascii_lowercase();
+                            let tunnel_state = snap
+                                .tunnels
+                                .get(&tunnel_key)
+                                .cloned()
+                                .unwrap_or(TunnelState::Idle);
+                            let (tunnel_style, tunnel_tip) = match &tunnel_state {
+                                TunnelState::Connected { public_url, .. } => (
+                                    IconBtnStyle::Primary,
+                                    format!("Public Tunnel Live: {public_url} (Click to manage)"),
+                                ),
+                                TunnelState::DownloadingBinary { .. }
+                                | TunnelState::Connecting => (
+                                    IconBtnStyle::Primary,
+                                    "Starting Public Tunnel...".to_string(),
+                                ),
+                                _ => (
+                                    IconBtnStyle::Secondary,
+                                    "Share via Public Tunnel (1-Click)".to_string(),
+                                ),
+                            };
+                            if icon_action_btn(
+                                ui,
+                                ControlIcon::Tunnel,
+                                &tunnel_tip,
+                                tunnel_style,
+                                p,
+                            )
+                            .clicked()
+                            {
+                                let default_slug = match &tunnel_state {
+                                    TunnelState::Connected { slug, .. } => slug.clone(),
+                                    _ => proj.name.to_ascii_lowercase(),
+                                };
+                                if snap.cloud_auth.is_some()
+                                    && matches!(
+                                        tunnel_state,
+                                        TunnelState::Idle | TunnelState::Error(_)
+                                    )
+                                {
+                                    self.backend.send(AppCommand::StartTunnel {
+                                        project_name: proj.name.clone(),
+                                        desired_slug: None,
+                                    });
+                                }
+                                self.active_modal = Some(ActiveModal::TunnelSetup {
+                                    project_name: proj.name.clone(),
+                                    slug_input: default_slug,
+                                });
+                            }
                         } else if !proj.path.is_empty()
                             && icon_action_btn(
                                 ui,
@@ -1430,6 +1483,61 @@ impl HostmagicDesktopApp {
                 });
 
                 if is_expanded {
+                    let tunnel_key = proj.name.trim().to_ascii_lowercase();
+                    if let Some(TunnelState::Connected {
+                        public_url, slug, ..
+                    }) = snap.tunnels.get(&tunnel_key)
+                    {
+                        ui.add_space(6.0);
+                        Frame::new()
+                            .fill(p.live_bg)
+                            .stroke(Stroke::new(1.0, p.live_border))
+                            .corner_radius(CornerRadius::ZERO)
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+                                    badge_chip(
+                                        ui,
+                                        "PUBLIC TUNNEL",
+                                        p.live_border,
+                                        Color32::WHITE,
+                                        p.live_border,
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(public_url)
+                                                    .font(mono_font(12.0))
+                                                    .color(p.live_ink),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        let _ = open::that(public_url);
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if secondary_btn(ui, "Manage", p).clicked() {
+                                            self.active_modal = Some(ActiveModal::TunnelSetup {
+                                                project_name: proj.name.clone(),
+                                                slug_input: slug.clone(),
+                                            });
+                                        }
+                                        if secondary_btn(ui, "Copy", p).clicked() {
+                                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                                let _ = cb.set_text(public_url.clone());
+                                            }
+                                            self.backend.notify(
+                                                NotificationKind::Info,
+                                                format!("Copied {public_url}"),
+                                            );
+                                        }
+                                    });
+                                });
+                            });
+                    }
                     ui.add_space(8.0);
                     self.render_services_table(ui, proj, gw_port, p);
                 }
@@ -2285,7 +2393,6 @@ impl HostmagicDesktopApp {
             ActiveModal::Preferences {
                 gateway_port,
                 oauth_port,
-                close_to_tray,
                 start_minimized,
                 auto_check_updates,
             } => {
@@ -2309,7 +2416,6 @@ impl HostmagicDesktopApp {
                                 ui.end_row();
                             });
                         ui.add_space(10.0);
-                        ui.checkbox(close_to_tray, "Minimize to system tray when closing window");
                         ui.checkbox(start_minimized, "Start minimized to tray on launch");
                         ui.checkbox(
                             auto_check_updates,
@@ -2335,7 +2441,7 @@ impl HostmagicDesktopApp {
                                         let mut updated = snap.settings.clone();
                                         updated.gateway_port = gw;
                                         updated.oauth_port = oa;
-                                        updated.close_to_tray = *close_to_tray;
+                                        updated.close_to_tray = false;
                                         updated.start_minimized = *start_minimized;
                                         updated.auto_check_updates = *auto_check_updates;
                                         self.backend.send(AppCommand::SaveAppSettings(updated));
@@ -2835,6 +2941,288 @@ impl HostmagicDesktopApp {
                         }
                     });
             }
+            ActiveModal::TunnelSetup {
+                project_name,
+                slug_input,
+            } => {
+                let key = project_name.trim().to_ascii_lowercase();
+                let state = snap
+                    .tunnels
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(TunnelState::Idle);
+                egui::Window::new(format!("Public Tunnel — {project_name}"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(510.0)
+                    .frame(modal_frame)
+                    .order(Order::Foreground)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .show(ctx, |ui| {
+                        if let Some(ref auth) = snap.cloud_auth {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("Signed in as {}", auth.user_email))
+                                        .font(mono_font(11.5))
+                                        .color(p.ink_secondary),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if secondary_btn(ui, "Sign Out", p).clicked() {
+                                        self.backend.send(AppCommand::SignOutCloud);
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                            draw_horizontal_rule(ui, 1.0, p.border_rule);
+                            ui.add_space(10.0);
+
+                            match &state {
+                                TunnelState::DownloadingBinary {
+                                    downloaded_bytes,
+                                    total_bytes,
+                                } => {
+                                    let mb_done = *downloaded_bytes as f64 / (1024.0 * 1024.0);
+                                    let progress_txt = match total_bytes {
+                                        Some(t) if *t > 0 => format!(
+                                            "Downloading cloudflared ({mb_done:.1} / {:.1} MB)...",
+                                            *t as f64 / (1024.0 * 1024.0)
+                                        ),
+                                        _ => format!("Downloading cloudflared ({mb_done:.1} MB)..."),
+                                    };
+                                    ui.label(
+                                        RichText::new(progress_txt)
+                                            .font(mono_font(12.0))
+                                            .color(p.accent),
+                                    );
+                                }
+                                TunnelState::Connecting => {
+                                    ui.label(
+                                        RichText::new("Establishing encrypted Cloudflare tunnel...")
+                                            .font(mono_font(12.0))
+                                            .color(p.accent),
+                                    );
+                                }
+                                TunnelState::Connected {
+                                    slug,
+                                    public_url,
+                                    oauth_callback_url,
+                                    auth_v5_callback_url,
+                                    local_port,
+                                } => {
+                                    ui.horizontal(|ui| {
+                                        badge_chip(
+                                            ui,
+                                            "● TUNNEL LIVE",
+                                            p.live_bg,
+                                            p.live_ink,
+                                            p.live_border,
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("localhost:{local_port}"))
+                                                .font(mono_font(11.5))
+                                                .color(p.ink_muted),
+                                        );
+                                    });
+                                    ui.add_space(8.0);
+
+                                    ui.label(
+                                        RichText::new("PUBLIC URL")
+                                            .font(mono_font(10.5))
+                                            .color(p.ink_muted),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(public_url)
+                                                .font(mono_font(12.5))
+                                                .color(p.accent),
+                                        );
+                                        if secondary_btn(ui, "Copy", p).clicked() {
+                                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                                let _ = cb.set_text(public_url.clone());
+                                            }
+                                            self.backend.notify(
+                                                NotificationKind::Info,
+                                                format!("Copied {public_url}"),
+                                            );
+                                        }
+                                        if secondary_btn(ui, "Open", p).clicked() {
+                                            let _ = open::that(public_url);
+                                        }
+                                    });
+
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new("OAUTH CALLBACK BASE (NEXTAUTH v4)")
+                                            .font(mono_font(10.5))
+                                            .color(p.ink_muted),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let v4_hint = format!("{oauth_callback_url}/google");
+                                        ui.label(
+                                            RichText::new(&v4_hint)
+                                                .font(mono_font(11.5))
+                                                .color(p.ink),
+                                        );
+                                        if secondary_btn(ui, "Copy", p).clicked() {
+                                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                                let _ = cb.set_text(v4_hint.clone());
+                                            }
+                                            self.backend.notify(
+                                                NotificationKind::Info,
+                                                "Copied NextAuth v4 callback URL.",
+                                            );
+                                        }
+                                    });
+
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Auth.js v5 callback: {auth_v5_callback_url}/google"
+                                        ))
+                                        .font(mono_font(10.5))
+                                        .color(p.ink_muted),
+                                    );
+
+                                    if slug_input.is_empty() {
+                                        *slug_input = slug.clone();
+                                    }
+                                }
+                                TunnelState::Error(err) => {
+                                    ui.label(
+                                        RichText::new(format!("Error: {err}"))
+                                            .font(mono_font(11.5))
+                                            .color(p.accent),
+                                    );
+                                }
+                                TunnelState::Idle => {
+                                    ui.label(
+                                        RichText::new("Tunnel is idle. Click Start Tunnel to expose this app.")
+                                            .font(body_font(12.5))
+                                            .color(p.ink_secondary),
+                                    );
+                                }
+                            }
+
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new("PERSISTENT SLUG (hostmagic.app/t/<slug>/)")
+                                    .font(mono_font(10.5))
+                                    .color(p.ink_muted),
+                            );
+                            ui.add_space(4.0);
+                            ui.add_sized(
+                                vec2(ui.available_width(), 30.0),
+                                TextEdit::singleline(slug_input)
+                                    .font(mono_font(12.5))
+                                    .hint_text("e.g. my-app"),
+                            );
+
+                            ui.add_space(12.0);
+                            draw_horizontal_rule(ui, 1.0, p.border_rule);
+                            ui.add_space(10.0);
+
+                            ui.horizontal(|ui| {
+                                if matches!(state, TunnelState::Connected { .. })
+                                    && icon_text_btn(
+                                        ui,
+                                        ControlIcon::Stop,
+                                        "Stop Tunnel",
+                                        IconBtnStyle::Danger,
+                                        p,
+                                    )
+                                    .clicked()
+                                {
+                                    self.backend.send(AppCommand::StopTunnel {
+                                        project_name: project_name.clone(),
+                                    });
+                                }
+
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+                                    if icon_text_btn(
+                                        ui,
+                                        ControlIcon::Close,
+                                        "Close",
+                                        IconBtnStyle::Secondary,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        keep_open = false;
+                                    }
+                                    let action_label = if matches!(state, TunnelState::Connected { .. }) {
+                                        "Update Slug"
+                                    } else {
+                                        "Start Tunnel"
+                                    };
+                                    if icon_text_btn(
+                                        ui,
+                                        ControlIcon::Tunnel,
+                                        action_label,
+                                        IconBtnStyle::Primary,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        let trimmed = slug_input.trim().to_ascii_lowercase();
+                                        self.backend.send(AppCommand::StartTunnel {
+                                            project_name: project_name.clone(),
+                                            desired_slug: (!trimmed.is_empty()).then_some(trimmed),
+                                        });
+                                    }
+                                });
+                            });
+                        } else {
+                            ui.label(
+                                RichText::new("HostMagic Account Required")
+                                    .font(display_font(20.0))
+                                    .color(p.ink),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("Sign in with Google on hostmagic.app to reserve a permanent /t/<slug>/ URL and activate 1-click public tunnels.")
+                                    .font(body_font(12.5))
+                                    .color(p.ink_secondary),
+                            );
+                            ui.add_space(12.0);
+                            if snap.cloud_login_in_progress {
+                                ui.label(
+                                    RichText::new("Waiting for Google sign-in in your browser...")
+                                        .font(mono_font(12.0))
+                                        .color(p.accent),
+                                );
+                            }
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+                                    if icon_text_btn(
+                                        ui,
+                                        ControlIcon::Close,
+                                        "Cancel",
+                                        IconBtnStyle::Secondary,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        keep_open = false;
+                                    }
+                                    if icon_text_btn(
+                                        ui,
+                                        ControlIcon::Tunnel,
+                                        "Sign in with Google",
+                                        IconBtnStyle::Primary,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.backend.send(AppCommand::StartCloudLogin);
+                                    }
+                                });
+                            });
+                        }
+                    });
+            }
         }
 
         if let Some(replacement) = next_modal {
@@ -2865,6 +3253,13 @@ impl eframe::App for HostmagicDesktopApp {
         let snap = self.snapshot_clone();
         self.handle_close_request(&ctx, &snap);
         self.render_dashboard_ui(ui, &snap);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if !self.shutting_down {
+            self.shutting_down = true;
+            self.backend.send(AppCommand::Shutdown);
+        }
     }
 }
 

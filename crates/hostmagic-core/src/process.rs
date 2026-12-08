@@ -94,6 +94,14 @@ pub fn build_service_runtime_infos(
     config: &HostmagicConfig,
     oauth_port: u16,
 ) -> Vec<ServiceRuntimeInfo> {
+    build_service_runtime_infos_with_overrides(config, oauth_port, None)
+}
+
+pub fn build_service_runtime_infos_with_overrides(
+    config: &HostmagicConfig,
+    oauth_port: u16,
+    frontend_env_overrides: Option<&HashMap<String, String>>,
+) -> Vec<ServiceRuntimeInfo> {
     let frontend = config
         .services
         .iter()
@@ -136,6 +144,11 @@ pub fn build_service_runtime_infos(
                 env.insert("NEXTAUTH_URL".into(), oauth_base.clone());
                 env.insert("AUTH_URL".into(), oauth_base);
                 env.insert("AUTH_TRUST_HOST".into(), "true".into());
+                if let Some(overrides) = frontend_env_overrides {
+                    for (k, v) in overrides {
+                        env.insert(k.clone(), v.clone());
+                    }
+                }
             } else if service.service_type == ServiceType::Backend {
                 env.insert("APP_URL".into(), clean_url.clone());
                 if let Some(ref fe_url) = frontend_url {

@@ -14,30 +14,52 @@ use url::Url;
 struct LaunchArgs {
     minimized: bool,
     open_domain: Option<String>,
+    auth_callback: Option<(String, String)>,
 }
 
 fn parse_launch_args() -> LaunchArgs {
     let mut minimized = false;
     let mut open_domain = None;
+    let mut auth_callback = None;
 
     for arg in std::env::args().skip(1) {
         if arg == "--minimized" {
             minimized = true;
         } else if arg.starts_with("hostmagic://")
             && let Ok(parsed) = Url::parse(&arg)
-            && let Some((_, dom)) = parsed.query_pairs().find(|(k, _)| k == "domain")
         {
-            open_domain = Some(dom.to_string());
+            if parsed.host_str() == Some("auth") {
+                let code = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "code")
+                    .map(|(_, v)| v.to_string());
+                let state = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "state")
+                    .map(|(_, v)| v.to_string());
+                if let (Some(c), Some(s)) = (code, state)
+                    && !c.trim().is_empty()
+                    && !s.trim().is_empty()
+                {
+                    auth_callback = Some((c, s));
+                }
+            } else if let Some((_, dom)) = parsed.query_pairs().find(|(k, _)| k == "domain") {
+                open_domain = Some(dom.to_string());
+            }
         }
     }
 
     LaunchArgs {
         minimized,
         open_domain,
+        auth_callback,
     }
 }
 
-fn notify_existing_instance(domain: Option<&str>) -> bool {
+fn notify_existing_instance(
+    domain: Option<&str>,
+    auth_callback: Option<&(String, String)>,
+) -> bool {
     let Some(lock) = read_app_lock() else {
         return false;
     };
@@ -47,7 +69,9 @@ fn notify_existing_instance(domain: Option<&str>) -> bool {
     let Ok(mut stream) = TcpStream::connect(("127.0.0.1", lock.control_port)) else {
         return false;
     };
-    let payload = if let Some(d) = domain {
+    let payload = if let Some((code, state)) = auth_callback {
+        format!("auth-code:{code}|{state}\n")
+    } else if let Some(d) = domain {
         format!("open-domain:{d}\n")
     } else {
         "focus\n".to_string()
@@ -114,7 +138,10 @@ fn main() -> eframe::Result<()> {
             .try_init();
     }
     let launch = parse_launch_args();
-    if notify_existing_instance(launch.open_domain.as_deref()) {
+    if notify_existing_instance(
+        launch.open_domain.as_deref(),
+        launch.auth_callback.as_ref(),
+    ) {
         return Ok(());
     }
     register_windows_url_scheme_if_needed();

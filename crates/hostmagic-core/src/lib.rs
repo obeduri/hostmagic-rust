@@ -13,6 +13,7 @@ pub mod privileges;
 pub mod process;
 pub mod proxy;
 pub mod registry;
+pub mod tunnel;
 pub mod types;
 pub mod updater;
 
@@ -123,14 +124,18 @@ pub fn win_reg_value_exists(root: WinRegRoot, subkey: &str, value_name: &str) ->
     query_status == ERROR_SUCCESS
 }
 
-/// Reads a `REG_SZ` or `REG_EXPAND_SZ` string value from `<root>\<subkey>\<value_name>`
-/// using the Win32 Registry API.
 #[cfg(target_os = "windows")]
-pub fn win_reg_read_string(root: WinRegRoot, subkey: &str, value_name: &str) -> Option<String> {
+fn win_reg_read_raw(
+    root: WinRegRoot,
+    subkey: &str,
+    value_name: &str,
+) -> Option<(
+    windows_sys::Win32::System::Registry::REG_VALUE_TYPE,
+    Vec<u8>,
+)> {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
-        HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW,
-        RegQueryValueExW,
+        HKEY, KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
     };
 
     let root_hkey = win_reg_hkey(root);
@@ -155,25 +160,22 @@ pub fn win_reg_read_string(root: WinRegRoot, subkey: &str, value_name: &str) -> 
             &mut byte_len,
         )
     };
-    if size_status != ERROR_SUCCESS
-        || byte_len == 0
-        || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
-    {
+    if size_status != ERROR_SUCCESS || byte_len == 0 {
         unsafe {
             RegCloseKey(hkey);
         }
         return None;
     }
 
-    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
-    let mut actual_bytes = (buf.len() * 2) as u32;
+    let mut buf = vec![0u8; byte_len as usize];
+    let mut actual_bytes = byte_len;
     let read_status = unsafe {
         RegQueryValueExW(
             hkey,
             value_w.as_ptr(),
             std::ptr::null(),
             &mut val_type,
-            buf.as_mut_ptr() as *mut u8,
+            buf.as_mut_ptr(),
             &mut actual_bytes,
         )
     };
@@ -183,11 +185,39 @@ pub fn win_reg_read_string(root: WinRegRoot, subkey: &str, value_name: &str) -> 
     if read_status != ERROR_SUCCESS {
         return None;
     }
+    buf.truncate(actual_bytes as usize);
+    Some((val_type, buf))
+}
 
-    let u16_len = (actual_bytes as usize / 2).min(buf.len());
+/// Reads a `REG_SZ` or `REG_EXPAND_SZ` string value from `<root>\<subkey>\<value_name>`
+/// using the Win32 Registry API.
+#[cfg(target_os = "windows")]
+pub fn win_reg_read_string(root: WinRegRoot, subkey: &str, value_name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ};
+
+    let (val_type, buf) = win_reg_read_raw(root, subkey, value_name)?;
+    if val_type != REG_SZ && val_type != REG_EXPAND_SZ {
+        return None;
+    }
+
+    let wide: Vec<u16> = buf
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .collect();
     Some(
-        String::from_utf16_lossy(&buf[..u16_len])
+        String::from_utf16_lossy(&wide)
             .trim_end_matches('\0')
             .to_string(),
     )
+}
+
+/// Reads a `REG_BINARY` value from `<root>\<subkey>\<value_name>` using the Win32 Registry API.
+#[cfg(target_os = "windows")]
+pub fn win_reg_read_binary(root: WinRegRoot, subkey: &str, value_name: &str) -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::Registry::REG_BINARY;
+
+    let (val_type, buf) = win_reg_read_raw(root, subkey, value_name)?;
+    (val_type == REG_BINARY).then_some(buf)
 }

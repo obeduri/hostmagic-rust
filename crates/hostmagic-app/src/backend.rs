@@ -25,6 +25,14 @@ use hostmagic_core::registry::{
     read_gateway_runtime, register_project, remove_app_lock, remove_gateway_runtime,
     save_app_settings, unregister_project, update_project_appearance, write_app_lock,
 };
+use hostmagic_core::tunnel::api_client::TunnelApiClient;
+use hostmagic_core::tunnel::auth::{
+    clear_auth_session, generate_login_state, load_auth_session, save_auth_session,
+    start_loopback_auth_listener,
+};
+use hostmagic_core::tunnel::env::tunnel_oauth_env_vars;
+use hostmagic_core::tunnel::manager::TunnelManager;
+use hostmagic_core::tunnel::{CloudEndpoints, DesktopAuthSession, TunnelState};
 use hostmagic_core::types::{
     AppLockInfo, AppSettings, CustomRouteEntry, DashboardProjectInfo, HostmagicConfig,
     ServiceConfig, ServiceType,
@@ -34,6 +42,7 @@ use hostmagic_core::updater::{
     download_and_verify_update, launch_verified_installer,
 };
 use serde_json::json;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -92,6 +101,9 @@ pub struct AppSnapshot {
     pub open_preferences_requested: bool,
     pub highlighted_domain: Option<String>,
     pub update_state: UpdateState,
+    pub cloud_auth: Option<DesktopAuthSession>,
+    pub cloud_login_in_progress: bool,
+    pub tunnels: HashMap<String, TunnelState>,
     pub quit_ready: bool,
 }
 
@@ -113,6 +125,9 @@ impl Default for AppSnapshot {
             open_preferences_requested: false,
             highlighted_domain: None,
             update_state: UpdateState::Idle,
+            cloud_auth: load_auth_session(),
+            cloud_login_in_progress: false,
+            tunnels: HashMap::new(),
             quit_ready: false,
         }
     }
@@ -169,6 +184,19 @@ pub enum AppCommand {
     ApplyDownloadedUpdate {
         path: PathBuf,
         update: AvailableUpdate,
+    },
+    StartCloudLogin,
+    SignOutCloud,
+    CompleteCloudLoginCode {
+        code: String,
+        state: String,
+    },
+    StartTunnel {
+        project_name: String,
+        desired_slug: Option<String>,
+    },
+    StopTunnel {
+        project_name: String,
     },
     Shutdown,
 }
@@ -254,6 +282,7 @@ pub fn start_backend(
 
 async fn start_control_ipc_listener(
     snapshot: Arc<RwLock<AppSnapshot>>,
+    cmd_tx: mpsc::UnboundedSender<AppCommand>,
     ctx: egui::Context,
 ) -> Option<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.ok()?;
@@ -266,6 +295,7 @@ async fn start_control_ipc_listener(
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let snap = snapshot.clone();
+            let tx = cmd_tx.clone();
             let c = ctx.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stream).lines();
@@ -279,6 +309,14 @@ async fn start_control_ipc_listener(
                                 g.highlighted_domain = Some(d.to_string());
                             }
                         }
+                    }
+                    if let Some(rest) = trimmed.strip_prefix("auth-code:")
+                        && let Some((code, state)) = rest.split_once('|')
+                    {
+                        let _ = tx.send(AppCommand::CompleteCloudLoginCode {
+                            code: code.trim().to_string(),
+                            state: state.trim().to_string(),
+                        });
                     }
                     c.request_repaint();
                 }
@@ -756,8 +794,12 @@ async fn backend_actor(
     ctx: egui::Context,
 ) {
     tracing::info!("backend_actor: start");
-    let ctrl_port = start_control_ipc_listener(snapshot.clone(), ctx.clone()).await;
+    let ctrl_port =
+        start_control_ipc_listener(snapshot.clone(), cmd_tx.clone(), ctx.clone()).await;
     tracing::info!("backend_actor: control ipc port={ctrl_port:?}");
+
+    let tunnel_manager = TunnelManager::new();
+    let pending_login_state: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
 
     // Publish offline registry + hosts projects immediately so the first frame is never empty
     refresh_snapshot_state(&snapshot, &None).await;
@@ -948,6 +990,14 @@ async fn backend_actor(
                         refresh_snapshot_state(&snapshot, &primary_gw).await;
                     }
                     AppCommand::StopProject { name } => {
+                        let key = name.trim().to_ascii_lowercase();
+                        let _ = tunnel_manager.stop_tunnel(&key).await;
+                        if let Some(ref gw) = primary_gw {
+                            gw.set_project_tunnel_env(&name, None);
+                        }
+                        if let Ok(mut g) = snapshot.write() {
+                            g.tunnels.remove(&key);
+                        }
                         if let Some(ref gw) = primary_gw {
                             let _ = gw.stop_project_by_name(&name).await;
                             push_toast_shared(&snapshot, NotificationKind::Info, format!("Stopped {name}."));
@@ -997,6 +1047,10 @@ async fn backend_actor(
                         refresh_snapshot_state(&snapshot, &primary_gw).await;
                     }
                     AppCommand::StopAll => {
+                        tunnel_manager.stop_all().await;
+                        if let Ok(mut g) = snapshot.write() {
+                            g.tunnels.clear();
+                        }
                         let running: Vec<String> = snapshot
                             .read()
                             .map(|g| g.projects.iter().filter(|p| p.status == "running").map(|p| p.name.clone()).collect())
@@ -1004,6 +1058,7 @@ async fn backend_actor(
                         let att = attached_port(&snapshot);
                         for name in running {
                             if let Some(ref gw) = primary_gw {
+                                gw.set_project_tunnel_env(&name, None);
                                 let _ = gw.stop_project_by_name(&name).await;
                             } else if let Some(port) = att {
                                 let _ = reqwest::Client::new()
@@ -1317,7 +1372,308 @@ async fn backend_actor(
                             }
                         }
                     }
+                    AppCommand::StartCloudLogin => {
+                        let endpoints = CloudEndpoints::from_env();
+                        let state = generate_login_state();
+                        if let Ok(mut guard) = pending_login_state.write() {
+                            *guard = Some(state.clone());
+                        }
+                        if let Ok(mut g) = snapshot.write() {
+                            g.cloud_login_in_progress = true;
+                        }
+                        ctx.request_repaint();
+
+                        match start_loopback_auth_listener(state.clone()).await {
+                            Ok((port, rx_code)) => {
+                                let login_url = format!(
+                                    "{}/auth/desktop?port={}&state={}",
+                                    endpoints.auth_web_url, port, state
+                                );
+                                if let Err(e) = open::that(&login_url) {
+                                    if let Ok(mut g) = snapshot.write() {
+                                        g.cloud_login_in_progress = false;
+                                    }
+                                    push_toast_shared(
+                                        &snapshot,
+                                        NotificationKind::Error,
+                                        format!("Could not open browser for sign-in: {e}"),
+                                    );
+                                } else {
+                                    let tx_complete = cmd_tx.clone();
+                                    let snap_clone = snapshot.clone();
+                                    let ctx_clone = ctx.clone();
+                                    let st_clone = state.clone();
+                                    tokio::spawn(async move {
+                                        match rx_code.await {
+                                            Ok(Ok(code)) => {
+                                                let _ = tx_complete.send(
+                                                    AppCommand::CompleteCloudLoginCode {
+                                                        code,
+                                                        state: st_clone,
+                                                    },
+                                                );
+                                            }
+                                            Ok(Err(err)) => {
+                                                if let Ok(mut g) = snap_clone.write() {
+                                                    g.cloud_login_in_progress = false;
+                                                }
+                                                push_toast_shared(
+                                                    &snap_clone,
+                                                    NotificationKind::Error,
+                                                    err.to_string(),
+                                                );
+                                                ctx_clone.request_repaint();
+                                            }
+                                            Err(_) => {
+                                                if let Ok(mut g) = snap_clone.write() {
+                                                    g.cloud_login_in_progress = false;
+                                                }
+                                                ctx_clone.request_repaint();
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                            Err(e) => {
+                                if let Ok(mut g) = snapshot.write() {
+                                    g.cloud_login_in_progress = false;
+                                }
+                                push_toast_shared(
+                                    &snapshot,
+                                    NotificationKind::Error,
+                                    format!("Sign-in setup failed: {e}"),
+                                );
+                            }
+                        }
+                    }
+                    AppCommand::CompleteCloudLoginCode { code, state } => {
+                        let expected = pending_login_state
+                            .write()
+                            .ok()
+                            .and_then(|mut g| g.take());
+                        if expected.as_deref() != Some(state.as_str()) {
+                            if let Ok(mut g) = snapshot.write() {
+                                g.cloud_login_in_progress = false;
+                            }
+                            push_toast_shared(
+                                &snapshot,
+                                NotificationKind::Error,
+                                "Desktop sign-in state mismatch or expired.",
+                            );
+                        } else {
+                            let endpoints = CloudEndpoints::from_env();
+                            let exchange = TunnelApiClient::new(&endpoints.api_base_url)
+                                .and_then(|c| Ok(c));
+                            match exchange {
+                                Ok(client) => match client.exchange_desktop_code(&code).await {
+                                    Ok(resp) => {
+                                        let session = DesktopAuthSession {
+                                            access_token: resp.access_token,
+                                            expires_at: resp.expires_at,
+                                            user_email: resp.user.email.clone(),
+                                            user_name: resp.user.name,
+                                        };
+                                        let _ = save_auth_session(&session);
+                                        if let Ok(mut g) = snapshot.write() {
+                                            g.cloud_auth = Some(session);
+                                            g.cloud_login_in_progress = false;
+                                        }
+                                        push_toast_shared(
+                                            &snapshot,
+                                            NotificationKind::Success,
+                                            format!("Signed in as {}.", resp.user.email),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        if let Ok(mut g) = snapshot.write() {
+                                            g.cloud_login_in_progress = false;
+                                        }
+                                        push_toast_shared(
+                                            &snapshot,
+                                            NotificationKind::Error,
+                                            format!("Sign-in failed: {e}"),
+                                        );
+                                    }
+                                },
+                                Err(e) => {
+                                    if let Ok(mut g) = snapshot.write() {
+                                        g.cloud_login_in_progress = false;
+                                    }
+                                    push_toast_shared(
+                                        &snapshot,
+                                        NotificationKind::Error,
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    AppCommand::SignOutCloud => {
+                        tunnel_manager.stop_all().await;
+                        let _ = clear_auth_session();
+                        if let Ok(mut g) = snapshot.write() {
+                            g.cloud_auth = None;
+                            g.cloud_login_in_progress = false;
+                            g.tunnels.clear();
+                        }
+                        push_toast_shared(
+                            &snapshot,
+                            NotificationKind::Info,
+                            "Signed out of HostMagic Cloud.",
+                        );
+                    }
+                    AppCommand::StartTunnel {
+                        project_name,
+                        desired_slug,
+                    } => {
+                        let key = project_name.trim().to_ascii_lowercase();
+                        let auth = snapshot.read().ok().and_then(|g| g.cloud_auth.clone());
+                        let Some(session) = auth else {
+                            push_toast_shared(
+                                &snapshot,
+                                NotificationKind::Warn,
+                                "Sign in with Google first to create a public tunnel.",
+                            );
+                            ctx.request_repaint();
+                            continue;
+                        };
+
+                        let proj_info = snapshot.read().ok().and_then(|g| {
+                            g.projects
+                                .iter()
+                                .find(|p| p.name.eq_ignore_ascii_case(&project_name))
+                                .cloned()
+                        });
+                        let Some(proj) = proj_info else {
+                            push_toast_shared(
+                                &snapshot,
+                                NotificationKind::Error,
+                                format!("Project {project_name} not found."),
+                            );
+                            ctx.request_repaint();
+                            continue;
+                        };
+
+                        let target_port = proj
+                            .services
+                            .iter()
+                            .find(|s| s.service_type == ServiceType::Frontend)
+                            .or_else(|| proj.services.first())
+                            .and_then(|s| s.live_port.or(s.port));
+                        let Some(local_port) = target_port else {
+                            push_toast_shared(
+                                &snapshot,
+                                NotificationKind::Error,
+                                format!("No active port found for {project_name}."),
+                            );
+                            ctx.request_repaint();
+                            continue;
+                        };
+
+                        if let Ok(mut g) = snapshot.write() {
+                            g.tunnels.insert(key.clone(), TunnelState::Connecting);
+                        }
+                        ctx.request_repaint();
+
+                        let tm = tunnel_manager.clone();
+                        let snap_cb = snapshot.clone();
+                        let ctx_cb = ctx.clone();
+                        let gw_opt = primary_gw.clone();
+                        let endpoints = CloudEndpoints::from_env();
+                        let proj_name_owned = proj.name.clone();
+                        let proj_path = PathBuf::from(&proj.path);
+
+                        tokio::spawn(async move {
+                            let snap_inner = snap_cb.clone();
+                            let ctx_inner = ctx_cb.clone();
+                            let key_inner = key.clone();
+
+                            let res = tm
+                                .start_tunnel(
+                                    &key,
+                                    &proj_name_owned,
+                                    &proj_path,
+                                    local_port,
+                                    desired_slug.as_deref(),
+                                    &session.access_token,
+                                    &endpoints.api_base_url,
+                                    move |st| {
+                                        if let Ok(mut g) = snap_inner.write() {
+                                            g.tunnels.insert(key_inner.clone(), st);
+                                        }
+                                        ctx_inner.request_repaint();
+                                    },
+                                )
+                                .await;
+
+                            match res {
+                                Ok(TunnelState::Connected {
+                                    slug,
+                                    public_url,
+                                    ..
+                                }) => {
+                                    if let Some(ref gw) = gw_opt {
+                                        let oauth_envs = tunnel_oauth_env_vars(
+                                            &endpoints.api_base_url,
+                                            &slug,
+                                        );
+                                        gw.set_project_tunnel_env(
+                                            &proj_name_owned,
+                                            Some(oauth_envs),
+                                        );
+                                        let _ = gw
+                                            .start_project_by_name_or_path(&proj_name_owned)
+                                            .await;
+                                    }
+                                    push_toast_shared(
+                                        &snap_cb,
+                                        NotificationKind::Success,
+                                        format!("Tunnel live at {public_url}"),
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    let msg = format!("{e:#}");
+                                    if let Ok(mut g) = snap_cb.write() {
+                                        g.tunnels
+                                            .insert(key.clone(), TunnelState::Error(msg.clone()));
+                                    }
+                                    push_toast_shared(
+                                        &snap_cb,
+                                        NotificationKind::Error,
+                                        format!("Tunnel error: {msg}"),
+                                    );
+                                }
+                            }
+                            ctx_cb.request_repaint();
+                        });
+                    }
+                    AppCommand::StopTunnel { project_name } => {
+                        let key = project_name.trim().to_ascii_lowercase();
+                        let _ = tunnel_manager.stop_tunnel(&key).await;
+                        if let Ok(mut g) = snapshot.write() {
+                            g.tunnels.insert(key, TunnelState::Idle);
+                        }
+                        if let Some(ref gw) = primary_gw {
+                            gw.set_project_tunnel_env(&project_name, None);
+                            let is_running = snapshot.read().ok().is_some_and(|g| {
+                                g.projects.iter().any(|p| {
+                                    p.name.eq_ignore_ascii_case(&project_name)
+                                        && p.status == "running"
+                                })
+                            });
+                            if is_running {
+                                let _ = gw.start_project_by_name_or_path(&project_name).await;
+                            }
+                        }
+                        push_toast_shared(
+                            &snapshot,
+                            NotificationKind::Info,
+                            format!("Tunnel stopped for {project_name}."),
+                        );
+                    }
                     AppCommand::Shutdown => {
+                        tunnel_manager.stop_all().await;
                         shutdown_gateway_for_exit(&mut primary_gw, pfctl_active).await;
                         if let Ok(mut g) = snapshot.write() {
                             g.quit_ready = true;

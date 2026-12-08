@@ -203,6 +203,10 @@ fn registry_roundtrips_node_compatible_projects_custom_routes_and_settings() {
     assert_eq!(load_custom_routes_in(base.path()).len(), 0);
 
     // AppSettings, GatewayRuntimeInfo, AppLockInfo
+    assert!(!AppSettings::default().close_to_tray);
+    let empty_parsed: AppSettings = serde_json::from_str("{}").unwrap();
+    assert!(!empty_parsed.close_to_tray);
+
     let settings = AppSettings {
         theme: AppTheme::Dark,
         gateway_port: 8080,
@@ -290,6 +294,18 @@ fn windows_autostart_registry_query_matches_system_without_console_spawns() {
     let mut async_cmd = tokio::process::Command::new("echo");
     let _ = hostmagic_core::hide_tokio_command_window(&mut async_cmd);
 
+    use hostmagic_core::autostart::is_windows_startup_approved_disabled;
+    assert!(!is_windows_startup_approved_disabled(&[]));
+    assert!(!is_windows_startup_approved_disabled(&[
+        0x02, 0x00, 0x00, 0x00
+    ]));
+    assert!(is_windows_startup_approved_disabled(&[
+        0x03, 0x00, 0x00, 0x00
+    ]));
+    assert!(is_windows_startup_approved_disabled(&[
+        0x01, 0x00, 0x00, 0x00
+    ]));
+
     #[cfg(target_os = "windows")]
     {
         use hostmagic_core::autostart::{is_autostart_enabled, windows_hkcu_value_exists};
@@ -314,6 +330,12 @@ fn windows_autostart_registry_query_matches_system_without_console_spawns() {
         let reg_exists = cmd.output().is_ok_and(|o| {
             o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Hostmagic")
         });
-        assert_eq!(is_autostart_enabled(), reg_exists);
+        let approved_disabled = hostmagic_core::win_reg_read_binary(
+            hostmagic_core::WinRegRoot::CurrentUser,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+            "Hostmagic",
+        )
+        .is_some_and(|b| is_windows_startup_approved_disabled(&b));
+        assert_eq!(is_autostart_enabled(), reg_exists && !approved_disabled);
     }
 }

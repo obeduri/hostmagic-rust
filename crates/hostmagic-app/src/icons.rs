@@ -129,6 +129,7 @@ pub enum ControlIcon {
     Ide,
     LinkFolder,
     Config,
+    Tunnel,
     Copy,
     Clear,
     Close,
@@ -183,6 +184,7 @@ pub fn paint_control_icon(painter: &Painter, rect: Rect, icon: ControlIcon, colo
         ControlIcon::Logs => paint_project_icon_in_rect(painter, rect, "terminal", color),
         ControlIcon::Ide => paint_project_icon_in_rect(painter, rect, "code", color),
         ControlIcon::LinkFolder => paint_project_icon_in_rect(painter, rect, "folder", color),
+        ControlIcon::Tunnel => paint_project_icon_in_rect(painter, rect, "globe", color),
         ControlIcon::Config => {
             for (ny, kx) in [(0.20, 0.70), (0.50, 0.30), (0.80, 0.65)] {
                 painter.line_segment([pt(0.10, ny), pt(kx - 0.14, ny)], s);

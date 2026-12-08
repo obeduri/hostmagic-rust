@@ -35,7 +35,6 @@ pub enum MenuAction {
     FlushDnsSync,
     SetupPort80,
     ToggleAutostart,
-    ToggleCloseToTray,
     ToggleStartMinimized,
     CheckForUpdates,
     OpenGitHub,
@@ -62,7 +61,6 @@ const ID_STOP_ALL: &str = "hm.menu.projects.stop_all";
 const ID_FLUSH_DNS: &str = "hm.menu.tools.flush_dns";
 const ID_SETUP_PORT80: &str = "hm.menu.tools.setup_port80";
 const ID_TOGGLE_AUTOSTART: &str = "hm.menu.prefs.autostart";
-const ID_TOGGLE_CLOSE_TRAY: &str = "hm.menu.prefs.close_to_tray";
 const ID_TOGGLE_START_MIN: &str = "hm.menu.prefs.start_minimized";
 const ID_CHECK_UPDATES: &str = "hm.menu.help.check_updates";
 const ID_OPEN_GITHUB: &str = "hm.menu.help.github";
@@ -72,7 +70,6 @@ const ID_OPEN_ABOUT: &str = "hm.menu.help.about";
 struct MenuSyncState {
     theme: AppTheme,
     autostart: bool,
-    close_to_tray: bool,
     start_minimized: bool,
     show_external_hosts: bool,
     has_projects: bool,
@@ -89,7 +86,6 @@ pub struct AppMenuBar {
     pref_dark_mode: Option<CheckMenuItem>,
     view_external_hosts: CheckMenuItem,
     pref_autostart: CheckMenuItem,
-    pref_close_to_tray: CheckMenuItem,
     pref_start_minimized: CheckMenuItem,
     restart_running_item: MenuItem,
     stop_all_item: MenuItem,
@@ -215,13 +211,6 @@ impl AppMenuBar {
             false,
             None,
         );
-        let pref_close_to_tray = CheckMenuItem::with_id(
-            ID_TOGGLE_CLOSE_TRAY,
-            "Close Window to System Tray",
-            true,
-            true,
-            None,
-        );
         let pref_start_minimized = CheckMenuItem::with_id(
             ID_TOGGLE_START_MIN,
             "Start Minimized to Tray",
@@ -264,7 +253,6 @@ impl AppMenuBar {
             app_menu.append(&prefs_item)?;
             app_menu.append(&PredefinedMenuItem::separator())?;
             app_menu.append(&pref_autostart)?;
-            app_menu.append(&pref_close_to_tray)?;
             app_menu.append(&pref_start_minimized)?;
             app_menu.append(&PredefinedMenuItem::separator())?;
             app_menu.append(&PredefinedMenuItem::services(None))?;
@@ -366,7 +354,6 @@ impl AppMenuBar {
                 prefs_menu.append(dark_pref)?;
             }
             prefs_menu.append(&pref_autostart)?;
-            prefs_menu.append(&pref_close_to_tray)?;
             prefs_menu.append(&pref_start_minimized)?;
             menu.append(&prefs_menu)?;
         }
@@ -430,7 +417,6 @@ impl AppMenuBar {
             pref_dark_mode,
             view_external_hosts,
             pref_autostart,
-            pref_close_to_tray,
             pref_start_minimized,
             restart_running_item,
             stop_all_item,
@@ -467,7 +453,6 @@ impl AppMenuBar {
         let state = MenuSyncState {
             theme: snap.settings.theme,
             autostart: snap.autostart_enabled,
-            close_to_tray: snap.settings.close_to_tray,
             start_minimized: snap.settings.start_minimized,
             show_external_hosts,
             has_projects,
@@ -487,7 +472,6 @@ impl AppMenuBar {
         self.view_external_hosts
             .set_checked(state.show_external_hosts);
         self.pref_autostart.set_checked(state.autostart);
-        self.pref_close_to_tray.set_checked(state.close_to_tray);
         self.pref_start_minimized.set_checked(state.start_minimized);
 
         self.restart_running_item.set_enabled(state.has_running);
@@ -534,7 +518,6 @@ pub fn map_menu_id(id: &MenuId) -> Option<MenuAction> {
         ID_FLUSH_DNS => Some(MenuAction::FlushDnsSync),
         ID_SETUP_PORT80 => Some(MenuAction::SetupPort80),
         ID_TOGGLE_AUTOSTART => Some(MenuAction::ToggleAutostart),
-        ID_TOGGLE_CLOSE_TRAY => Some(MenuAction::ToggleCloseToTray),
         ID_TOGGLE_START_MIN => Some(MenuAction::ToggleStartMinimized),
         ID_CHECK_UPDATES => Some(MenuAction::CheckForUpdates),
         ID_OPEN_GITHUB => Some(MenuAction::OpenGitHub),
@@ -695,15 +678,6 @@ pub fn render_inapp_menubar(
             }
             if menu_check_row(ui, snap.autostart_enabled, "Start on System Boot", None, p) {
                 actions.push(MenuAction::ToggleAutostart);
-            }
-            if menu_check_row(
-                ui,
-                snap.settings.close_to_tray,
-                "Close Window to System Tray",
-                None,
-                p,
-            ) {
-                actions.push(MenuAction::ToggleCloseToTray);
             }
             if menu_check_row(
                 ui,

@@ -201,7 +201,7 @@ pub struct AppSettings {
     pub gateway_port: u16,
     #[serde(default = "default_oauth_port")]
     pub oauth_port: u16,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub close_to_tray: bool,
     #[serde(default)]
     pub start_minimized: bool,
@@ -225,7 +225,7 @@ impl Default for AppSettings {
             theme: AppTheme::Light,
             gateway_port: 80,
             oauth_port: 3000,
-            close_to_tray: true,
+            close_to_tray: false,
             start_minimized: false,
             auto_check_updates: true,
         }

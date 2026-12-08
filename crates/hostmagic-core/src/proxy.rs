@@ -12,7 +12,8 @@ use crate::port_killer::{
     check_and_clean_next_lock, free_port_if_occupied, signal_process_gracefully,
 };
 use crate::process::{
-    LogEvent, LogStore, ProcessManager, ProcessManagerOptions, build_service_runtime_infos,
+    LogEvent, LogStore, ProcessManager, ProcessManagerOptions,
+    build_service_runtime_infos_with_overrides,
 };
 use crate::registry::{
     delete_custom_route_in, get_known_projects_with, load_app_settings_in, load_custom_routes_in,
@@ -96,6 +97,7 @@ struct GatewayState {
     last_oauth_domain: RwLock<Option<String>>,
     last_active_domain: RwLock<Option<String>>,
     last_active_project: RwLock<Option<String>>,
+    tunnel_env_overrides: RwLock<HashMap<String, HashMap<String, String>>>,
     http_client: Client<HttpConnector, Incoming>,
     shutdown_notify: Notify,
 }
@@ -942,7 +944,16 @@ impl GatewayState {
             }
         }
 
-        let runtimes = build_service_runtime_infos(&config, self.config.oauth_port);
+        let tunnel_override = self
+            .tunnel_env_overrides
+            .read()
+            .ok()
+            .and_then(|g| g.get(&p_key).cloned());
+        let runtimes = build_service_runtime_infos_with_overrides(
+            &config,
+            self.config.oauth_port,
+            tunnel_override.as_ref(),
+        );
         let routes: Vec<ProxyRoute> = runtimes
             .iter()
             .map(|r| ProxyRoute {
@@ -2667,6 +2678,7 @@ impl GatewayHandle {
             last_oauth_domain: RwLock::new(None),
             last_active_domain: RwLock::new(None),
             last_active_project: RwLock::new(None),
+            tunnel_env_overrides: RwLock::new(HashMap::new()),
             http_client: client,
             shutdown_notify: Notify::new(),
         });
@@ -2797,6 +2809,24 @@ impl GatewayHandle {
         self.state
             .get_dashboard_projects_with(hosts_path, cwd)
             .await
+    }
+
+    pub fn set_project_tunnel_env(
+        &self,
+        project_name: &str,
+        env_overrides: Option<HashMap<String, String>>,
+    ) {
+        let key = project_name.trim().to_ascii_lowercase();
+        if let Ok(mut guard) = self.state.tunnel_env_overrides.write() {
+            match env_overrides {
+                Some(envs) => {
+                    guard.insert(key, envs);
+                }
+                None => {
+                    guard.remove(&key);
+                }
+            }
+        }
     }
 
     pub async fn start_project_by_name_or_path(&self, target: &str) -> Result<String> {

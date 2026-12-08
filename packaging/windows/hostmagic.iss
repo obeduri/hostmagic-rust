@@ -40,6 +40,7 @@ Name: "{autodesktop}\Hostmagic"; Filename: "{app}\hostmagic-app.exe"; Tasks: des
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
 Name: "addpath"; Description: "Add hostmagic and hm CLI to user PATH"; GroupDescription: "CLI:"
+Name: "autostart"; Description: "Start Hostmagic automatically with Windows"; GroupDescription: "Startup:"
 
 [Registry]
 ; Register hostmagic:// custom URL protocol
@@ -49,6 +50,8 @@ Root: HKCU; Subkey: "Software\Classes\hostmagic\DefaultIcon"; ValueType: string;
 Root: HKCU; Subkey: "Software\Classes\hostmagic\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\hostmagic-app.exe"" ""%1"""
 ; Add installation folder to user PATH only when not already present
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addpath; Check: NeedsAddPath(ExpandConstant('{app}'))
+; Register per-user OS login autostart (starts minimized in the system tray)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Hostmagic"; ValueData: """{app}\hostmagic-app.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 Filename: "{app}\hostmagic-app.exe"; Description: "Launch Hostmagic"; Flags: nowait postinstall skipifsilent

@@ -527,3 +527,72 @@ fn update_ui_renders_all_update_states_without_panics() {
         output.textures_delta.clear();
     }
 }
+
+#[test]
+fn os_close_button_always_initiates_shutdown_and_never_hides_to_tray() {
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppCommand>();
+    let mut snap = AppSnapshot::default();
+    snap.settings.close_to_tray = true;
+    let backend = Arc::new(BackendHandle::for_test(snap, tx));
+    let mut app = HostmagicDesktopApp::new(Arc::clone(&backend), None, None, false);
+    let ctx = egui::Context::default();
+
+    let make_close_input = || {
+        let mut raw = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 760.0),
+            )),
+            ..RawInput::default()
+        };
+        let mut info = egui::ViewportInfo::default();
+        info.events.push(egui::ViewportEvent::Close);
+        raw.viewports.insert(egui::ViewportId::ROOT, info);
+        raw
+    };
+
+    // First [X] press initiates AppCommand::Shutdown and never hides to tray.
+    let mut out1 = ctx.run_ui(make_close_input(), |ui| {
+        app.sync_tray_and_wake_events(ui.ctx());
+    });
+    let cmds1 = &out1.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(cmds1.contains(&egui::ViewportCommand::CancelClose));
+    assert!(!cmds1.contains(&egui::ViewportCommand::Visible(false)));
+    assert!(matches!(rx.try_recv(), Ok(AppCommand::Shutdown)));
+    out1.textures_delta.clear();
+
+    // Repeated [X] press while shutting down still defers close cleanly without spawning duplicate shutdowns.
+    let mut out2 = ctx.run_ui(make_close_input(), |ui| {
+        app.sync_tray_and_wake_events(ui.ctx());
+    });
+    let cmds2 = &out2.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(cmds2.contains(&egui::ViewportCommand::CancelClose));
+    assert!(rx.try_recv().is_err());
+    out2.textures_delta.clear();
+
+    // Once backend signals quit_ready, app emits ViewportCommand::Close and stops cancelling close.
+    backend.snapshot.write().unwrap().quit_ready = true;
+    let mut out3 = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 760.0),
+            )),
+            ..RawInput::default()
+        },
+        |ui| {
+            app.sync_tray_and_wake_events(ui.ctx());
+        },
+    );
+    let cmds3 = &out3.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(cmds3.contains(&egui::ViewportCommand::Close));
+    assert!(!cmds3.contains(&egui::ViewportCommand::CancelClose));
+    out3.textures_delta.clear();
+
+    let mut out4 = ctx.run_ui(make_close_input(), |ui| {
+        app.sync_tray_and_wake_events(ui.ctx());
+    });
+    let cmds4 = &out4.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(!cmds4.contains(&egui::ViewportCommand::CancelClose));
+    out4.textures_delta.clear();
+}
