@@ -58,6 +58,17 @@ impl Drop for TunnelManager {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct StartTunnelRequest<'a> {
+    pub app_id: &'a str,
+    pub app_name: &'a str,
+    pub project_path: &'a Path,
+    pub local_port: u16,
+    pub desired_slug: Option<&'a str>,
+    pub bearer_token: &'a str,
+    pub api_base_url: &'a str,
+}
+
 impl TunnelManager {
     pub fn new() -> Self {
         Self::default()
@@ -65,18 +76,21 @@ impl TunnelManager {
 
     pub async fn start_tunnel<F>(
         &self,
-        app_id: &str,
-        app_name: &str,
-        project_path: &Path,
-        local_port: u16,
-        desired_slug: Option<&str>,
-        bearer_token: &str,
-        api_base_url: &str,
+        req: StartTunnelRequest<'_>,
         on_state: F,
     ) -> Result<TunnelState>
     where
         F: Fn(TunnelState) + Send + Sync + 'static,
     {
+        let StartTunnelRequest {
+            app_id,
+            app_name,
+            project_path,
+            local_port,
+            desired_slug,
+            bearer_token,
+            api_base_url,
+        } = req;
         let key = app_id.trim().to_ascii_lowercase();
         // Stop any existing tunnel for this app cleanly before starting a new one
         let _ = self.stop_tunnel(&key).await;

@@ -31,7 +31,7 @@ use hostmagic_core::tunnel::auth::{
     start_loopback_auth_listener,
 };
 use hostmagic_core::tunnel::env::tunnel_oauth_env_vars;
-use hostmagic_core::tunnel::manager::TunnelManager;
+use hostmagic_core::tunnel::manager::{StartTunnelRequest, TunnelManager};
 use hostmagic_core::tunnel::{CloudEndpoints, DesktopAuthSession, TunnelState};
 use hostmagic_core::types::{
     AppLockInfo, AppSettings, CustomRouteEntry, DashboardProjectInfo, HostmagicConfig,
@@ -1461,9 +1461,7 @@ async fn backend_actor(
                             );
                         } else {
                             let endpoints = CloudEndpoints::from_env();
-                            let exchange = TunnelApiClient::new(&endpoints.api_base_url)
-                                .and_then(|c| Ok(c));
-                            match exchange {
+                            match TunnelApiClient::new(&endpoints.api_base_url) {
                                 Ok(client) => match client.exchange_desktop_code(&code).await {
                                     Ok(resp) => {
                                         let session = DesktopAuthSession {
@@ -1589,13 +1587,15 @@ async fn backend_actor(
 
                             let res = tm
                                 .start_tunnel(
-                                    &key,
-                                    &proj_name_owned,
-                                    &proj_path,
-                                    local_port,
-                                    desired_slug.as_deref(),
-                                    &session.access_token,
-                                    &endpoints.api_base_url,
+                                    StartTunnelRequest {
+                                        app_id: &key,
+                                        app_name: &proj_name_owned,
+                                        project_path: &proj_path,
+                                        local_port,
+                                        desired_slug: desired_slug.as_deref(),
+                                        bearer_token: &session.access_token,
+                                        api_base_url: &endpoints.api_base_url,
+                                    },
                                     move |st| {
                                         if let Ok(mut g) = snap_inner.write() {
                                             g.tunnels.insert(key_inner.clone(), st);
