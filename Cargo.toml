@@ -46,7 +46,7 @@ arboard = "3.7"
 image = { version = "0.25", default-features = false, features = ["png"] }
 netstat2 = "0.11"
 libc = "0.2"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_System_Console",
   "Win32_System_JobObjects",
