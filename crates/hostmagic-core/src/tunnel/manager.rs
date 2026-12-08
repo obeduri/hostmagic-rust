@@ -1,8 +1,8 @@
 use crate::port_killer::terminate_process;
+use crate::tunnel::TunnelState;
 use crate::tunnel::api_client::TunnelApiClient;
 use crate::tunnel::auth::hash_project_path;
 use crate::tunnel::binary::ensure_cloudflared_binary;
-use crate::tunnel::TunnelState;
 use anyhow::{Context, Result, anyhow};
 use regex::Regex;
 use std::collections::HashMap;

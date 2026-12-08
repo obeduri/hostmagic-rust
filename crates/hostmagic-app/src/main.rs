@@ -138,10 +138,7 @@ fn main() -> eframe::Result<()> {
             .try_init();
     }
     let launch = parse_launch_args();
-    if notify_existing_instance(
-        launch.open_domain.as_deref(),
-        launch.auth_callback.as_ref(),
-    ) {
+    if notify_existing_instance(launch.open_domain.as_deref(), launch.auth_callback.as_ref()) {
         return Ok(());
     }
     register_windows_url_scheme_if_needed();

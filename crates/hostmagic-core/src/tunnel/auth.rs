@@ -110,18 +110,19 @@ pub async fn start_loopback_auth_listener(
             return;
         }
 
-        let target_path = request_line
-            .split_whitespace()
-            .nth(1)
-            .unwrap_or("/");
+        let target_path = request_line.split_whitespace().nth(1).unwrap_or("/");
 
         let parsed = Url::parse(&format!("http://127.0.0.1{target_path}")).ok();
-        let code = parsed
-            .as_ref()
-            .and_then(|u| u.query_pairs().find(|(k, _)| k == "code").map(|(_, v)| v.to_string()));
-        let state = parsed
-            .as_ref()
-            .and_then(|u| u.query_pairs().find(|(k, _)| k == "state").map(|(_, v)| v.to_string()));
+        let code = parsed.as_ref().and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "code")
+                .map(|(_, v)| v.to_string())
+        });
+        let state = parsed.as_ref().and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.to_string())
+        });
 
         let body_html = if state.as_deref() == Some(expected_state.as_str())
             && let Some(c) = code
@@ -130,7 +131,9 @@ pub async fn start_loopback_auth_listener(
             let _ = tx.send(Ok(c));
             "<!doctype html><html><body style='font-family:system-ui;background:#0a0a0a;color:#f4f3ee;padding:32px'><h2>HostMagic Desktop Connected</h2><p>You can close this tab.</p></body></html>"
         } else {
-            let _ = tx.send(Err(anyhow!("Invalid OAuth state or missing authorization code")));
+            let _ = tx.send(Err(anyhow!(
+                "Invalid OAuth state or missing authorization code"
+            )));
             "<!doctype html><html><body style='font-family:system-ui;background:#0a0a0a;color:#f4f3ee;padding:32px'><h2>Sign-in Failed</h2><p>State mismatch. Please retry from HostMagic Desktop.</p></body></html>"
         };
 

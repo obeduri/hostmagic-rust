@@ -133,12 +133,11 @@ where
 
 fn extract_tgz_cloudflared(archive: &Path, bin_dir: &Path, final_path: &Path) -> Result<()> {
     let mut cmd = std::process::Command::new("tar");
-    cmd.args(["-xzf"])
-        .arg(archive)
-        .arg("-C")
-        .arg(bin_dir);
+    cmd.args(["-xzf"]).arg(archive).arg("-C").arg(bin_dir);
     crate::hide_command_window(&mut cmd);
-    let output = cmd.output().context("Failed to execute tar for cloudflared.tgz")?;
+    let output = cmd
+        .output()
+        .context("Failed to execute tar for cloudflared.tgz")?;
     if !output.status.success() {
         return Err(anyhow!(
             "Failed to extract cloudflared archive: {}",

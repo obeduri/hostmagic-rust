@@ -28,7 +28,10 @@ mod tests {
     #[test]
     fn builds_zero_config_oauth_envs_for_v4_and_v5() {
         let envs = tunnel_oauth_env_vars("https://hostmagic.app/", "santonicafe");
-        assert_eq!(envs.get("AUTH_TRUST_HOST").map(String::as_str), Some("true"));
+        assert_eq!(
+            envs.get("AUTH_TRUST_HOST").map(String::as_str),
+            Some("true")
+        );
         assert_eq!(
             envs.get("NEXTAUTH_URL").map(String::as_str),
             Some("https://hostmagic.app/t/santonicafe/api/auth")

@@ -794,8 +794,7 @@ async fn backend_actor(
     ctx: egui::Context,
 ) {
     tracing::info!("backend_actor: start");
-    let ctrl_port =
-        start_control_ipc_listener(snapshot.clone(), cmd_tx.clone(), ctx.clone()).await;
+    let ctrl_port = start_control_ipc_listener(snapshot.clone(), cmd_tx.clone(), ctx.clone()).await;
     tracing::info!("backend_actor: control ipc port={ctrl_port:?}");
 
     let tunnel_manager = TunnelManager::new();

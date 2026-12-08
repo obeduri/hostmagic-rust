@@ -1426,11 +1426,12 @@ impl HostmagicDesktopApp {
                                     IconBtnStyle::Primary,
                                     format!("Public Tunnel Live: {public_url} (Click to manage)"),
                                 ),
-                                TunnelState::DownloadingBinary { .. }
-                                | TunnelState::Connecting => (
-                                    IconBtnStyle::Primary,
-                                    "Starting Public Tunnel...".to_string(),
-                                ),
+                                TunnelState::DownloadingBinary { .. } | TunnelState::Connecting => {
+                                    (
+                                        IconBtnStyle::Primary,
+                                        "Starting Public Tunnel...".to_string(),
+                                    )
+                                }
                                 _ => (
                                     IconBtnStyle::Secondary,
                                     "Share via Public Tunnel (1-Click)".to_string(),
@@ -2946,11 +2947,7 @@ impl HostmagicDesktopApp {
                 slug_input,
             } => {
                 let key = project_name.trim().to_ascii_lowercase();
-                let state = snap
-                    .tunnels
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or(TunnelState::Idle);
+                let state = snap.tunnels.get(&key).cloned().unwrap_or(TunnelState::Idle);
                 egui::Window::new(format!("Public Tunnel — {project_name}"))
                     .collapsible(false)
                     .resizable(false)
