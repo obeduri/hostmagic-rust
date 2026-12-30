@@ -192,6 +192,30 @@ pub enum AppTheme {
     Dark,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DebugTunnelTarget {
+    #[default]
+    HostmagicTest,
+    Localhost3000,
+}
+
+impl DebugTunnelTarget {
+    pub fn base_url(self) -> &'static str {
+        match self {
+            Self::HostmagicTest => "http://hostmagic.test",
+            Self::Localhost3000 => "http://localhost:3000",
+        }
+    }
+
+    pub fn display_host(self) -> &'static str {
+        match self {
+            Self::HostmagicTest => "hostmagic.test",
+            Self::Localhost3000 => "localhost:3000",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -207,6 +231,10 @@ pub struct AppSettings {
     pub start_minimized: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub debug_mode: bool,
+    #[serde(default)]
+    pub debug_tunnel_target: DebugTunnelTarget,
 }
 
 fn default_gateway_port() -> u16 {
@@ -228,6 +256,8 @@ impl Default for AppSettings {
             close_to_tray: false,
             start_minimized: false,
             auto_check_updates: true,
+            debug_mode: false,
+            debug_tunnel_target: DebugTunnelTarget::HostmagicTest,
         }
     }
 }

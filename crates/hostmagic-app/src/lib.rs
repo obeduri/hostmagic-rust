@@ -4,6 +4,7 @@ pub mod ansi;
 pub mod app;
 pub mod backend;
 pub mod icons;
+pub mod markdown;
 pub mod menubar;
 pub mod notifications;
 pub mod theme;

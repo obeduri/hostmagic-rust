@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.4.1"
+version = "1.4.2"
 edition = "2024"
 license = "MIT"
 authors = ["Obed David Pérez Uri <enobe220@gmail.com>"]
@@ -41,6 +41,7 @@ dialoguer = "0.12"
 crossterm = "0.29"
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11", "glow"] }
 egui = "0.37"
+pulldown-cmark = { version = "0.13", default-features = false }
 rfd = "0.18"
 arboard = "3.7"
 image = { version = "0.25", default-features = false, features = ["png"] }

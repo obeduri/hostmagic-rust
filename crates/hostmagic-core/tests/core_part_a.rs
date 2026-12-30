@@ -15,8 +15,8 @@ use hostmagic_core::registry::{
     write_app_lock_in, write_gateway_runtime_in,
 };
 use hostmagic_core::types::{
-    AppLockInfo, AppSettings, AppTheme, CustomRouteEntry, GatewayRuntimeInfo, HostmagicConfig,
-    ServiceConfig, ServiceType,
+    AppLockInfo, AppSettings, AppTheme, CustomRouteEntry, DebugTunnelTarget, GatewayRuntimeInfo,
+    HostmagicConfig, ServiceConfig, ServiceType,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -214,9 +214,14 @@ fn registry_roundtrips_node_compatible_projects_custom_routes_and_settings() {
         close_to_tray: false,
         start_minimized: true,
         auto_check_updates: false,
+        debug_mode: true,
+        debug_tunnel_target: DebugTunnelTarget::Localhost3000,
     };
     save_app_settings_in(base.path(), &settings).unwrap();
     assert_eq!(load_app_settings_in(base.path()), settings);
+    let debug_ep = hostmagic_core::tunnel::CloudEndpoints::from_settings(&settings);
+    assert_eq!(debug_ep.auth_web_url, "http://localhost:3000");
+    assert_eq!(debug_ep.api_base_url, "http://localhost:3000");
 
     let gw = GatewayRuntimeInfo {
         port: 8080,

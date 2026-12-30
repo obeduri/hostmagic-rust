@@ -35,23 +35,65 @@ pub fn is_elevated() -> bool {
         .is_ok()
 }
 
+pub fn is_valid_hosts_domain(domain: &str) -> bool {
+    let trimmed = domain.trim();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return false;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c == '#' || c.is_control())
+    {
+        return false;
+    }
+    trimmed.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+pub fn sanitize_hosts_label(project_name: &str) -> String {
+    let cleaned: String = project_name
+        .chars()
+        .map(|c| {
+            if c == '\r' || c == '\n' || c == '#' || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        "unnamed".to_string()
+    } else {
+        collapsed
+    }
+}
+
 pub fn format_block(project_name: &str, domains: &[String], custom_eol: Option<&str>) -> String {
     let eol = custom_eol.unwrap_or(if cfg!(windows) { "\r\n" } else { "\n" });
+    let safe_name = sanitize_hosts_label(project_name);
     let mut seen = HashSet::new();
     let mut unique = Vec::new();
     for d in domains {
         let trimmed = d.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+        if is_valid_hosts_domain(trimmed) && seen.insert(trimmed.to_string()) {
             unique.push(trimmed.to_string());
         }
     }
 
     let mut lines = Vec::with_capacity(unique.len() + 2);
-    lines.push(format!("# BEGIN hostmagic:{project_name}"));
+    lines.push(format!("# BEGIN hostmagic:{safe_name}"));
     for domain in unique {
         lines.push(format!("127.0.0.1  {domain}"));
     }
-    lines.push(format!("# END hostmagic:{project_name}"));
+    lines.push(format!("# END hostmagic:{safe_name}"));
     lines.join(eol)
 }
 
@@ -65,12 +107,13 @@ pub fn update_hosts_content(
     } else {
         "\n"
     };
-    let new_block = format_block(project_name, domains, Some(eol));
+    let safe_name = sanitize_hosts_label(project_name);
+    let new_block = format_block(&safe_name, domains, Some(eol));
 
     let orphan_re = Regex::new(r"(?m)^[ \t]*:[a-zA-Z0-9_-]+[ \t]*(?:\r?\n|$)").unwrap();
     let cleaned = orphan_re.replace_all(current_content, "").into_owned();
 
-    let escaped = regex::escape(project_name);
+    let escaped = regex::escape(&safe_name);
     let named_re = Regex::new(&format!(
         r"(?s)# BEGIN hostmagic:{escaped}\r?\n.*?# END hostmagic:{escaped}(?:\r?\n)?"
     ))

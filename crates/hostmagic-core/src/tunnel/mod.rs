@@ -52,11 +52,22 @@ impl CloudEndpoints {
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "https://app.hostmagic.app".to_string());
+            .unwrap_or_else(|| "https://hostmagic.app".to_string());
         Self {
             api_base_url,
             auth_web_url,
         }
+    }
+
+    pub fn from_settings(settings: &crate::types::AppSettings) -> Self {
+        if settings.debug_mode {
+            let url = settings.debug_tunnel_target.base_url().to_string();
+            return Self {
+                api_base_url: url.clone(),
+                auth_web_url: url,
+            };
+        }
+        Self::from_env()
     }
 }
 

@@ -5,6 +5,7 @@ use crate::backend::{
 use crate::icons::{
     ControlIcon, available_project_icons, paint_brand_logo, paint_control_icon, paint_project_icon,
 };
+use crate::markdown::render_markdown;
 use crate::menubar::{AppMenuBar, MenuAction, render_inapp_menubar};
 use crate::notifications::NotificationKind;
 use crate::theme::{
@@ -21,7 +22,9 @@ use egui::{
 use hostmagic_core::ide::{IdeCategory, IdeDefinition, supported_ides};
 use hostmagic_core::privileges::Port80Capability;
 use hostmagic_core::tunnel::TunnelState;
-use hostmagic_core::types::{AppSettings, AppTheme, DashboardProjectInfo, ServiceType};
+use hostmagic_core::types::{
+    AppSettings, AppTheme, DashboardProjectInfo, DebugTunnelTarget, ServiceType,
+};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,6 +63,8 @@ enum ActiveModal {
         oauth_port: String,
         start_minimized: bool,
         auto_check_updates: bool,
+        debug_mode: bool,
+        debug_tunnel_target: DebugTunnelTarget,
     },
     ConfirmDeleteProject {
         project_name: String,
@@ -147,6 +152,8 @@ impl HostmagicDesktopApp {
             oauth_port: settings.oauth_port.to_string(),
             start_minimized: settings.start_minimized,
             auto_check_updates: settings.auto_check_updates,
+            debug_mode: settings.debug_mode,
+            debug_tunnel_target: settings.debug_tunnel_target,
         });
     }
 
@@ -2396,6 +2403,8 @@ impl HostmagicDesktopApp {
                 oauth_port,
                 start_minimized,
                 auto_check_updates,
+                debug_mode,
+                debug_tunnel_target,
             } => {
                 egui::Window::new("Hostmagic Preferences")
                     .collapsible(false)
@@ -2422,6 +2431,32 @@ impl HostmagicDesktopApp {
                             auto_check_updates,
                             "Check for updates automatically on launch",
                         );
+                        ui.add_space(8.0);
+                        draw_horizontal_rule(ui, 1.0, p.border_rule);
+                        ui.add_space(8.0);
+                        ui.checkbox(debug_mode, "Debug mode (use local tunnel server)");
+                        if *debug_mode {
+                            ui.add_space(4.0);
+                            ui.indent("debug_tunnel_target_indent", |ui| {
+                                ui.label(
+                                    RichText::new("Tunnel server target:")
+                                        .font(mono_font(11.0))
+                                        .color(p.ink_muted),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.radio_value(
+                                        debug_tunnel_target,
+                                        DebugTunnelTarget::HostmagicTest,
+                                        "http://hostmagic.test",
+                                    );
+                                    ui.radio_value(
+                                        debug_tunnel_target,
+                                        DebugTunnelTarget::Localhost3000,
+                                        "http://localhost:3000",
+                                    );
+                                });
+                            });
+                        }
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2445,6 +2480,8 @@ impl HostmagicDesktopApp {
                                         updated.close_to_tray = false;
                                         updated.start_minimized = *start_minimized;
                                         updated.auto_check_updates = *auto_check_updates;
+                                        updated.debug_mode = *debug_mode;
+                                        updated.debug_tunnel_target = *debug_tunnel_target;
                                         self.backend.send(AppCommand::SaveAppSettings(updated));
                                         keep_open = false;
                                     } else {
@@ -2624,14 +2661,28 @@ impl HostmagicDesktopApp {
                     });
             }
             ActiveModal::Update => {
+                let has_notes = matches!(
+                    &snap.update_state,
+                    UpdateState::Available(avail) if !avail.notes.is_empty()
+                );
+                let viewport_size = ctx.content_rect().size();
+                let target_width = if has_notes {
+                    (viewport_size.x - 72.0).clamp(440.0, 620.0)
+                } else {
+                    470.0
+                };
+                let notes_max_height = (viewport_size.y * 0.42).clamp(160.0, 320.0);
+
                 egui::Window::new("Software Update")
                     .collapsible(false)
                     .resizable(false)
-                    .default_width(470.0)
+                    .default_width(target_width)
+                    .max_width(target_width)
                     .frame(modal_frame)
                     .order(Order::Foreground)
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .show(ctx, |ui| {
+                        ui.set_width(target_width);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(12.0, 0.0);
                             paint_brand_logo(ui, 44.0, p.accent, p.border_strong);
@@ -2786,16 +2837,18 @@ impl HostmagicDesktopApp {
                                         .fill(p.surface_alt)
                                         .stroke(Stroke::new(1.0, p.border_rule))
                                         .corner_radius(CornerRadius::ZERO)
-                                        .inner_margin(Margin::same(10))
+                                        .inner_margin(Margin::same(12))
                                         .show(ui, |ui| {
                                             ScrollArea::vertical()
-                                                .max_height(150.0)
+                                                .id_salt(("update_release_notes", &avail.tag_name))
+                                                .max_height(notes_max_height)
                                                 .show(ui, |ui| {
                                                     ui.set_width(ui.available_width());
-                                                    ui.label(
-                                                        RichText::new(&avail.notes)
-                                                            .size(12.0)
-                                                            .color(p.ink_secondary),
+                                                    render_markdown(
+                                                        ui,
+                                                        ("release_notes_md", &avail.tag_name),
+                                                        &avail.notes,
+                                                        p,
                                                     );
                                                 });
                                         });
@@ -3101,20 +3154,6 @@ impl HostmagicDesktopApp {
                             }
 
                             ui.add_space(12.0);
-                            ui.label(
-                                RichText::new("PERSISTENT SLUG (hostmagic.app/t/<slug>/)")
-                                    .font(mono_font(10.5))
-                                    .color(p.ink_muted),
-                            );
-                            ui.add_space(4.0);
-                            ui.add_sized(
-                                vec2(ui.available_width(), 30.0),
-                                TextEdit::singleline(slug_input)
-                                    .font(mono_font(12.5))
-                                    .hint_text("e.g. my-app"),
-                            );
-
-                            ui.add_space(12.0);
                             draw_horizontal_rule(ui, 1.0, p.border_rule);
                             ui.add_space(10.0);
 
@@ -3148,7 +3187,7 @@ impl HostmagicDesktopApp {
                                         keep_open = false;
                                     }
                                     let action_label = if matches!(state, TunnelState::Connected { .. }) {
-                                        "Update Slug"
+                                        "Restart Tunnel"
                                     } else {
                                         "Start Tunnel"
                                     };
@@ -3161,10 +3200,9 @@ impl HostmagicDesktopApp {
                                     )
                                     .clicked()
                                     {
-                                        let trimmed = slug_input.trim().to_ascii_lowercase();
                                         self.backend.send(AppCommand::StartTunnel {
                                             project_name: project_name.clone(),
-                                            desired_slug: (!trimmed.is_empty()).then_some(trimmed),
+                                            desired_slug: None,
                                         });
                                     }
                                 });
@@ -3176,8 +3214,15 @@ impl HostmagicDesktopApp {
                                     .color(p.ink),
                             );
                             ui.add_space(6.0);
+                            let active_host = if snap.settings.debug_mode {
+                                snap.settings.debug_tunnel_target.display_host()
+                            } else {
+                                "hostmagic.app"
+                            };
                             ui.label(
-                                RichText::new("Sign in with Google on hostmagic.app to reserve a permanent /t/<slug>/ URL and activate 1-click public tunnels.")
+                                RichText::new(format!(
+                                    "Sign in with Google on {active_host} to activate 1-click public Cloudflare tunnels."
+                                ))
                                     .font(body_font(12.5))
                                     .color(p.ink_secondary),
                             );

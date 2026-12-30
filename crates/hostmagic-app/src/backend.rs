@@ -1247,6 +1247,27 @@ async fn backend_actor(
                         if let Err(e) = save_app_settings(&new_settings) {
                             push_toast_shared(&snapshot, NotificationKind::Error, e.to_string());
                         } else {
+                            let debug_target_changed = old_settings.debug_mode
+                                != new_settings.debug_mode
+                                || old_settings.debug_tunnel_target
+                                    != new_settings.debug_tunnel_target;
+                            if debug_target_changed {
+                                tunnel_manager.stop_all().await;
+                                if let Ok(mut g) = snapshot.write() {
+                                    g.tunnels.clear();
+                                }
+                                if let Some(ref gw) = primary_gw {
+                                    let project_names: Vec<String> = snapshot
+                                        .read()
+                                        .map(|g| {
+                                            g.projects.iter().map(|p| p.name.clone()).collect()
+                                        })
+                                        .unwrap_or_default();
+                                    for name in project_names {
+                                        gw.set_project_tunnel_env(&name, None);
+                                    }
+                                }
+                            }
                             let ports_changed = old_settings.gateway_port != new_settings.gateway_port
                                 || old_settings.oauth_port != new_settings.oauth_port;
                             if ports_changed && primary_gw.is_some() {
@@ -1372,7 +1393,10 @@ async fn backend_actor(
                         }
                     }
                     AppCommand::StartCloudLogin => {
-                        let endpoints = CloudEndpoints::from_env();
+                        let endpoints = snapshot
+                            .read()
+                            .map(|g| CloudEndpoints::from_settings(&g.settings))
+                            .unwrap_or_else(|_| CloudEndpoints::from_env());
                         let state = generate_login_state();
                         if let Ok(mut guard) = pending_login_state.write() {
                             *guard = Some(state.clone());
@@ -1460,7 +1484,10 @@ async fn backend_actor(
                                 "Desktop sign-in state mismatch or expired.",
                             );
                         } else {
-                            let endpoints = CloudEndpoints::from_env();
+                            let endpoints = snapshot
+                                .read()
+                                .map(|g| CloudEndpoints::from_settings(&g.settings))
+                                .unwrap_or_else(|_| CloudEndpoints::from_env());
                             match TunnelApiClient::new(&endpoints.api_base_url) {
                                 Ok(client) => match client.exchange_desktop_code(&code).await {
                                     Ok(resp) => {
@@ -1576,7 +1603,10 @@ async fn backend_actor(
                         let snap_cb = snapshot.clone();
                         let ctx_cb = ctx.clone();
                         let gw_opt = primary_gw.clone();
-                        let endpoints = CloudEndpoints::from_env();
+                        let (endpoints, debug_mode) = snapshot
+                            .read()
+                            .map(|g| (CloudEndpoints::from_settings(&g.settings), g.settings.debug_mode))
+                            .unwrap_or_else(|_| (CloudEndpoints::from_env(), false));
                         let proj_name_owned = proj.name.clone();
                         let proj_path = PathBuf::from(&proj.path);
 
@@ -1595,6 +1625,7 @@ async fn backend_actor(
                                         desired_slug: desired_slug.as_deref(),
                                         bearer_token: &session.access_token,
                                         api_base_url: &endpoints.api_base_url,
+                                        force_api_base_for_public_urls: debug_mode,
                                     },
                                     move |st| {
                                         if let Ok(mut g) = snap_inner.write() {
@@ -1607,15 +1638,11 @@ async fn backend_actor(
 
                             match res {
                                 Ok(TunnelState::Connected {
-                                    slug,
                                     public_url,
                                     ..
                                 }) => {
                                     if let Some(ref gw) = gw_opt {
-                                        let oauth_envs = tunnel_oauth_env_vars(
-                                            &endpoints.api_base_url,
-                                            &slug,
-                                        );
+                                        let oauth_envs = tunnel_oauth_env_vars(&public_url);
                                         gw.set_project_tunnel_env(
                                             &proj_name_owned,
                                             Some(oauth_envs),

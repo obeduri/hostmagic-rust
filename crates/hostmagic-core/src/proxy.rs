@@ -1378,6 +1378,10 @@ async fn handle_websocket_upgrade(
     {
         req.headers_mut().insert("sec-websocket-origin", hv);
     }
+    if let Some(orig_ref) = req.headers().get("referer").cloned() {
+        req.headers_mut()
+            .insert(HeaderName::from_static("x-hostmagic-referer"), orig_ref);
+    }
     if let Some(ref_val) = req
         .headers()
         .get("referer")
@@ -1518,8 +1522,14 @@ async fn forward_http(
         .unwrap_or("/")
         .to_string();
 
-    let is_auth = is_auth_path(&url_str);
-    let is_dev_res = is_dev_resource_url(&url_str);
+    if let Some(orig_ref) = req.headers().get("referer").cloned() {
+        req.headers_mut()
+            .insert(HeaderName::from_static("x-hostmagic-referer"), orig_ref);
+    }
+
+    let is_tunnel_path = url_str == "/t" || url_str.starts_with("/t/");
+    let is_auth = !is_tunnel_path && is_auth_path(&url_str);
+    let is_dev_res = !is_tunnel_path && is_dev_resource_url(&url_str);
     let bridge_host = format!("localhost:{}", state.config.oauth_port);
 
     if is_auth {
@@ -2419,8 +2429,154 @@ impl ProxyRouteCompat for ProxyRoute {
     }
 }
 
+fn normalize_http_origin(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    match parsed.port() {
+        Some(80) | None => Some(format!("http://{host}")),
+        Some(port) => Some(format!("http://{host}:{port}")),
+    }
+}
+
+fn parse_host_header(raw_host: &str) -> Option<(String, String)> {
+    let trimmed = raw_host.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '/' | '\\' | '@' | '#' | '?') || c.is_control()
+        })
+    {
+        return None;
+    }
+    let parsed = Url::parse(&format!("http://{trimmed}")).ok()?;
+    let hostname = parsed.host_str()?.to_ascii_lowercase();
+    let normalized = match parsed.port() {
+        Some(80) | None => format!("http://{hostname}"),
+        Some(port) => format!("http://{hostname}:{port}"),
+    };
+    Some((hostname, normalized))
+}
+
+fn authorize_control_plane_request(
+    state: &Arc<GatewayState>,
+    peer_addr: SocketAddr,
+    req: &Request<Incoming>,
+) -> bool {
+    // 1. Must come from a loopback TCP peer (IPv4 127.0.0.0/8, IPv6 ::1, or ::ffff:127.x.x.x)
+    if !peer_addr.ip().to_canonical().is_loopback() {
+        return false;
+    }
+
+    let headers = req.headers();
+
+    // 2. Reject proxied/tunneled requests that appear as loopback via a forwarder
+    for forbidden in [
+        "x-forwarded-for",
+        "x-real-ip",
+        "forwarded",
+        "cf-connecting-ip",
+    ] {
+        if headers.contains_key(forbidden) {
+            return false;
+        }
+    }
+
+    // 3. Parse and validate Host header
+    let raw_host = headers
+        .get(HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let Some((hostname, normalized_host_origin)) = parse_host_header(raw_host) else {
+        return false;
+    };
+
+    // 4. Reject cross-site Fetch Metadata requests from browsers
+    if let Some(sfs) = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        && !sfs.is_empty()
+        && !matches!(sfs.as_str(), "same-origin" | "same-site" | "none")
+    {
+        return false;
+    }
+
+    // 5. Validate Origin header when present
+    if let Some(origin_val) = headers.get(hyper::header::ORIGIN) {
+        let Ok(origin_str) = origin_val.to_str() else {
+            return false;
+        };
+        let Some(norm_origin) = normalize_http_origin(origin_str) else {
+            return false;
+        };
+        if norm_origin != normalized_host_origin {
+            return false;
+        }
+    }
+
+    // 6. Harden mutating requests against simple-CORS text/plain CSRF and foreign Referer
+    let is_mutating = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if is_mutating {
+        if let Some(ct_val) = headers.get(hyper::header::CONTENT_TYPE) {
+            let Ok(ct_str) = ct_val.to_str() else {
+                return false;
+            };
+            let media_type = ct_str
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !media_type.is_empty() && media_type != "application/json" {
+                return false;
+            }
+        }
+        if let Some(ref_val) = headers.get(hyper::header::REFERER) {
+            let Ok(ref_str) = ref_val.to_str() else {
+                return false;
+            };
+            let Some(norm_ref) = normalize_http_origin(ref_str) else {
+                return false;
+            };
+            if norm_ref != normalized_host_origin {
+                return false;
+            }
+        }
+    }
+
+    // 7. Confirm Host is a known local Hostmagic hostname
+    if matches!(
+        hostname.as_str(),
+        "localhost" | "127.0.0.1" | "[::1]" | "hostmagic.settings" | "settings.hostmagic"
+    ) || hostname.ends_with(".test")
+        || hostname.ends_with(".localhost")
+    {
+        return true;
+    }
+
+    if state
+        .routes
+        .read()
+        .ok()
+        .is_some_and(|r| r.contains_key(&hostname))
+    {
+        return true;
+    }
+
+    get_known_projects_with(&state.config.registry_dir, None, None)
+        .iter()
+        .any(|p| {
+            p.services
+                .iter()
+                .any(|s| s.domain.eq_ignore_ascii_case(&hostname))
+        })
+}
+
 async fn handle_gateway_request(
     state: Arc<GatewayState>,
+    peer_addr: SocketAddr,
     req: Request<Incoming>,
 ) -> std::result::Result<Response<RespBody>, Infallible> {
     let raw_host = req
@@ -2476,6 +2632,15 @@ async fn handle_gateway_request(
                 }
             }
         }
+    }
+
+    let is_control_plane =
+        is_settings_host || pathname == "/__hostmagic" || pathname.starts_with("/__hostmagic/");
+    if is_control_plane && !authorize_control_plane_request(&state, peer_addr, &req) {
+        return Ok(json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "Forbidden: local control-plane access only" }),
+        ));
     }
 
     if is_settings_host && matches!(pathname.as_str(), "/" | "" | "/settings" | "/dashboard")
@@ -2626,6 +2791,7 @@ async fn handle_gateway_request(
 
 async fn handle_oauth_bridge_request(
     state: Arc<GatewayState>,
+    peer_addr: SocketAddr,
     req: Request<Incoming>,
 ) -> std::result::Result<Response<RespBody>, Infallible> {
     let url_str = req
@@ -2645,7 +2811,7 @@ async fn handle_oauth_bridge_request(
         ));
     }
 
-    handle_gateway_request(state, req).await
+    handle_gateway_request(state, peer_addr, req).await
 }
 
 async fn bind_dual_or_loopback(port: u16) -> Result<TcpListener> {
@@ -2725,14 +2891,14 @@ impl GatewayHandle {
                 tokio::select! {
                     _ = proxy_state.shutdown_notify.notified() => break,
                     accept_res = main_listener.accept() => {
-                        let Ok((stream, _)) = accept_res else { break; };
+                        let Ok((stream, peer_addr)) = accept_res else { break; };
                         let st = proxy_state.clone();
                         tokio::spawn(async move {
                             let io = TokioIo::new(stream);
                             let _ = http1::Builder::new()
                                 .serve_connection(
                                     io,
-                                    service_fn(move |req| handle_gateway_request(st.clone(), req)),
+                                    service_fn(move |req| handle_gateway_request(st.clone(), peer_addr, req)),
                                 )
                                 .with_upgrades()
                                 .await;
@@ -2749,14 +2915,14 @@ impl GatewayHandle {
                     tokio::select! {
                         _ = oauth_state.shutdown_notify.notified() => break,
                         accept_res = listener.accept() => {
-                            let Ok((stream, _)) = accept_res else { break; };
+                            let Ok((stream, peer_addr)) = accept_res else { break; };
                             let st = oauth_state.clone();
                             tokio::spawn(async move {
                                 let io = TokioIo::new(stream);
                                 let _ = http1::Builder::new()
                                     .serve_connection(
                                         io,
-                                        service_fn(move |req| handle_oauth_bridge_request(st.clone(), req)),
+                                        service_fn(move |req| handle_oauth_bridge_request(st.clone(), peer_addr, req)),
                                     )
                                     .await;
                             });

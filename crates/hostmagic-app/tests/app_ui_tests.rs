@@ -5,6 +5,10 @@ use hostmagic_app::backend::{AppCommand, AppSnapshot, BackendHandle, GatewayMode
 use hostmagic_app::icons::{
     ControlIcon, available_project_icons, paint_brand_logo, paint_control_icon,
 };
+use hostmagic_app::markdown::{
+    AlertKind, Block, ColumnAlign, Inline, compute_table_column_widths, is_safe_markdown_url,
+    parse_markdown, render_markdown, render_markdown_with_link_handler,
+};
 use hostmagic_app::menubar::{MenuAction, map_menu_id, render_inapp_menubar};
 use hostmagic_app::notifications::{
     NotificationKind, build_windows_toast_xml, format_notification_parts,
@@ -480,7 +484,14 @@ fn update_ui_renders_all_update_states_without_panics() {
         version: "1.3.0".into(),
         tag_name: "v1.3.0".into(),
         html_url: "https://github.com/obeduri/hostmagic-rust/releases/tag/v1.3.0".into(),
-        notes: "- Added automatic self-update check".into(),
+        notes: "### Installers & Downloads\n\n\
+| Platform | Package | Format | Notes |\n\
+| --- | --- | --- | --- |\n\
+| **Windows (x86_64)** | `Hostmagic-1.3.0-windows-x64-setup.exe` | Inno Setup Installer | Installs Desktop App, `hostmagic` / `hm` CLI, `PATH`, and `hostmagic://` |\n\n\
+### Changelog\n\n\
+- **Auto-Updater:** Added SHA-256 verified updates.\n\
+- **Full Changelog**: https://github.com/obeduri/hostmagic-rust/compare/v1.2.1...v1.3.0"
+            .into(),
         asset: ReleaseAssetInfo {
             name: "Hostmagic-1.3.0-windows-x64-setup.exe".into(),
             browser_download_url: "https://github.com/obeduri/hostmagic-rust/releases/download/v1.3.0/Hostmagic-1.3.0-windows-x64-setup.exe".into(),
@@ -595,4 +606,404 @@ fn os_close_button_always_initiates_shutdown_and_never_hides_to_tray() {
     let cmds4 = &out4.viewport_output[&egui::ViewportId::ROOT].commands;
     assert!(!cmds4.contains(&egui::ViewportCommand::CancelClose));
     out4.textures_delta.clear();
+}
+
+#[test]
+fn markdown_parser_handles_gfm_release_notes_and_inline_styles() {
+    let md = "\
+## Hostmagic v1.4.1
+
+Pure-Rust router with *italic*, **bold**, ~~deprecated~~, and `.test` domains.
+
+### Installers & Downloads
+
+| Platform | Package | Align | Notes |
+| --- | :---: | ---: | --- |
+| **Windows (x86_64)** | `Hostmagic-1.4.1-windows-x64-setup.exe` | Right | Installs `hostmagic` / `hm` CLI |
+| **macOS** | `Hostmagic-1.4.1-macos-universal.dmg` | Center | Drag **Hostmagic** to Applications |
+
+- **Windows:** Run installer
+  - Nested bullet item
+- [x] Verified SHA-256
+- [ ] Optional CLI setup
+
+1. Download package
+2. Launch app
+
+```bash
+sha256sum -c SHA256SUMS.txt
+```
+
+> [!WARNING]
+> Always verify checksums before running installers.
+
+---
+
+See [**Docs** and `API`](https://hostmagic.app/docs), [bad](javascript:alert(1)), and (https://github.com/obeduri/hostmagic-rust/compare/v1.4.0...v1.4.1).
+Wiki: https://en.wikipedia.org/wiki/Rust_(programming_language)
+Repo: https://github.com/my_org/my_repo/releases/tag/v1.4.1
+<!-- hidden comment -->
+Line one<br>Line two
+![Logo](https://hostmagic.app/logo.png)
+";
+
+    let doc = parse_markdown(md);
+
+    // Headings
+    assert!(matches!(
+        &doc.blocks[0],
+        Block::Heading { level: 2, inlines }
+            if matches!(inlines.first(), Some(Inline::Span { text, .. }) if text == "Hostmagic v1.4.1")
+    ));
+    assert!(matches!(
+        &doc.blocks[2],
+        Block::Heading { level: 3, inlines }
+            if matches!(inlines.first(), Some(Inline::Span { text, .. }) if text == "Installers & Downloads")
+    ));
+
+    // Inline styles in paragraph
+    let Block::Paragraph(ref intro) = doc.blocks[1] else {
+        panic!("expected intro paragraph");
+    };
+    assert!(intro.iter().any(|i| matches!(
+        i,
+        Inline::Span { text, style, .. } if text == "italic" && style.italic
+    )));
+    assert!(intro.iter().any(|i| matches!(
+        i,
+        Inline::Span { text, style, .. } if text == "bold" && style.bold
+    )));
+    assert!(intro.iter().any(|i| matches!(
+        i,
+        Inline::Span { text, style, .. } if text == "deprecated" && style.strikethrough
+    )));
+    assert!(intro.iter().any(|i| matches!(
+        i,
+        Inline::Span { text, style, .. } if text == ".test" && style.code
+    )));
+
+    // GFM table with alignments, bold, and inline code
+    let Block::Table(ref table) = doc.blocks[3] else {
+        panic!("expected table at block 3, got {:?}", doc.blocks[3]);
+    };
+    assert_eq!(
+        table.alignments,
+        vec![
+            ColumnAlign::Left,
+            ColumnAlign::Center,
+            ColumnAlign::Right,
+            ColumnAlign::Left
+        ]
+    );
+    assert_eq!(table.header.len(), 4);
+    assert_eq!(table.rows.len(), 2);
+    assert!(table.rows[0][0].iter().any(|i| matches!(
+        i,
+        Inline::Span { text, style, .. } if text == "Windows (x86_64)" && style.bold
+    )));
+    assert!(table.rows[0][1].iter().any(|i| matches!(
+        i,
+        Inline::Span { text, style, .. } if text == "Hostmagic-1.4.1-windows-x64-setup.exe" && style.code
+    )));
+
+    // Unordered list with nested sublist & task list items
+    let Block::List { ordered, items, .. } = &doc.blocks[4] else {
+        panic!("expected unordered list");
+    };
+    assert!(!ordered);
+    assert_eq!(items.len(), 3);
+    assert!(
+        items[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::List { .. }))
+    );
+    assert_eq!(items[1].task, Some(true));
+    assert_eq!(items[2].task, Some(false));
+
+    // Ordered list
+    assert!(matches!(
+        &doc.blocks[5],
+        Block::List {
+            ordered: true,
+            start: 1,
+            items
+        } if items.len() == 2
+    ));
+
+    // Fenced code block
+    assert!(matches!(
+        &doc.blocks[6],
+        Block::CodeBlock {
+            language: Some(lang),
+            code
+        } if lang == "bash" && code == "sha256sum -c SHA256SUMS.txt"
+    ));
+
+    // GitHub Alert blockquote
+    assert!(matches!(
+        &doc.blocks[7],
+        Block::BlockQuote {
+            alert: Some(AlertKind::Warning),
+            blocks
+        } if !blocks.is_empty()
+    ));
+
+    // Thematic break
+    assert!(matches!(&doc.blocks[8], Block::ThematicBreak));
+
+    // Links, unsafe scheme rejection, bare URLs, HTML <br>, comments stripped, and images
+    let all_inlines: Vec<&Inline> = doc.blocks[9..]
+        .iter()
+        .flat_map(|b| match b {
+            Block::Paragraph(v) => v.as_slice(),
+            _ => &[],
+        })
+        .collect();
+
+    assert!(all_inlines.iter().any(|i| matches!(
+        i,
+        Inline::Span {
+            text,
+            style,
+            link: Some(url)
+        } if text == "Docs" && style.bold && url == "https://hostmagic.app/docs"
+    )));
+    assert!(all_inlines.iter().any(|i| matches!(
+        i,
+        Inline::Span {
+            text,
+            style,
+            link: Some(url)
+        } if text == "API" && style.code && url == "https://hostmagic.app/docs"
+    )));
+    assert!(all_inlines.iter().any(|i| matches!(
+        i,
+        Inline::Span {
+            text,
+            link: None,
+            ..
+        } if text == "bad"
+    )));
+    assert!(all_inlines.iter().any(|i| matches!(
+        i,
+        Inline::Span {
+            link: Some(url),
+            ..
+        } if url == "https://github.com/obeduri/hostmagic-rust/compare/v1.4.0...v1.4.1"
+    )));
+    assert!(all_inlines.iter().any(|i| matches!(
+        i,
+        Inline::Span {
+            link: Some(url),
+            ..
+        } if url == "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+    )));
+    assert!(all_inlines.iter().any(|i| matches!(
+        i,
+        Inline::Span {
+            link: Some(url),
+            ..
+        } if url == "https://github.com/my_org/my_repo/releases/tag/v1.4.1"
+    )));
+    assert!(all_inlines.iter().any(|i| matches!(i, Inline::HardBreak)));
+    assert!(all_inlines.iter().any(|i| matches!(
+        i,
+        Inline::Span {
+            text,
+            link: Some(url),
+            ..
+        } if text == "[image: Logo]" && url == "https://hostmagic.app/logo.png"
+    )));
+    assert!(!all_inlines.iter().any(|i| matches!(
+        i,
+        Inline::Span { text, .. } if text.contains("hidden comment")
+    )));
+
+    // URL safety helper
+    assert!(is_safe_markdown_url("https://hostmagic.app"));
+    assert!(is_safe_markdown_url("http://localhost:3000"));
+    assert!(is_safe_markdown_url("mailto:support@hostmagic.app"));
+    assert!(!is_safe_markdown_url("javascript:alert(1)"));
+    assert!(!is_safe_markdown_url("file:///C:/Windows/win.ini"));
+    assert!(!is_safe_markdown_url(""));
+}
+
+#[test]
+fn markdown_table_column_width_calculator_fits_or_scrolls_cleanly() {
+    // Compact 2-column table expands proportionally to fill available width without h-scroll.
+    let (widths, hscroll) =
+        compute_table_column_widths(&[50.0, 60.0], &[80.0, 120.0], &[50.0, 60.0], 500.0, 8.0);
+    assert!(!hscroll);
+    assert_eq!(widths.len(), 2);
+    let total: f32 = widths.iter().sum();
+    assert!((total - 500.0).abs() < 1.0, "expected ~500.0, got {total}");
+
+    // Medium table shrinks slack gracefully without h-scroll.
+    let (widths, hscroll) = compute_table_column_widths(
+        &[60.0, 60.0, 60.0],
+        &[180.0, 180.0, 220.0],
+        &[70.0, 70.0, 70.0],
+        460.0,
+        8.0,
+    );
+    assert!(!hscroll);
+    let total: f32 = widths.iter().sum();
+    assert!((total - 460.0).abs() < 1.0, "expected ~460.0, got {total}");
+
+    // Wide 4-column release table with long filenames triggers horizontal scroll instead of crushing columns.
+    let (widths, hscroll) = compute_table_column_widths(
+        &[60.0, 60.0, 55.0, 45.0],
+        &[190.0, 260.0, 160.0, 320.0],
+        &[90.0, 240.0, 100.0, 110.0],
+        440.0,
+        8.0,
+    );
+    assert!(hscroll);
+    assert!(widths[1] >= 240.0);
+}
+
+#[test]
+fn markdown_renderer_renders_release_notes_and_handles_link_clicks() {
+    let sample_notes = "\
+### Installers & Downloads
+
+| Platform | Package | Format | Notes |
+| --- | --- | --- | --- |
+| **Windows (x86_64)** | `Hostmagic-1.4.1-windows-x64-setup.exe` | Inno Setup Installer | Installs Desktop App, `hostmagic` / `hm` CLI |
+| **macOS** | `Hostmagic-1.4.1-macos-universal.dmg` | Universal DMG | Drag **Hostmagic** to Applications |
+
+### Quick Install Notes
+
+- **Windows:** Run `Hostmagic-1.4.1-windows-x64-setup.exe`.
+- [x] SHA-256 verified
+
+```bash
+sha256sum -c SHA256SUMS.txt
+```
+
+> [!NOTE]
+> See [Hostmagic Docs](https://hostmagic.app/docs) for details.
+";
+
+    for theme in [AppTheme::Light, AppTheme::Dark] {
+        let ctx = egui::Context::default();
+        install_concrete_fonts(&ctx);
+        apply_concrete_theme(&ctx, theme);
+        let p = palette(theme);
+
+        for width in [600.0, 340.0] {
+            let mut raw = RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 600.0),
+                )),
+                ..RawInput::default()
+            };
+            // Render twice to exercise both parse and AST cache-hit paths.
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(raw.take(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        render_markdown(ui, "test_release_notes", sample_notes, &p);
+                    });
+                });
+                assert!(!output.shapes.is_empty());
+                output.textures_delta.clear();
+            }
+        }
+    }
+
+    // Verify clicking a rendered Markdown link dispatches the exact URL via link handler.
+    let ctx = egui::Context::default();
+    install_concrete_fonts(&ctx);
+    apply_concrete_theme(&ctx, AppTheme::Dark);
+    let p = palette(AppTheme::Dark);
+    let link_md = "[Open Release](https://github.com/obeduri/hostmagic-rust/releases/tag/v1.4.1)";
+
+    let mut link_rect = egui::Rect::NOTHING;
+    let mut clicked_urls: Vec<String> = Vec::new();
+
+    // Frame 1: measure painted widget rect.
+    let mut out1 = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 120.0),
+            )),
+            ..RawInput::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let before = ui.cursor().min;
+                render_markdown_with_link_handler(ui, "link_click_test", link_md, &p, |u| {
+                    clicked_urls.push(u.to_string());
+                });
+                link_rect = egui::Rect::from_min_size(before, egui::vec2(60.0, 14.0));
+            });
+        },
+    );
+    out1.textures_delta.clear();
+
+    let click_pos = link_rect.center();
+
+    // Frame 2: pointer down on link.
+    let mut out2 = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 120.0),
+            )),
+            events: vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..RawInput::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                render_markdown_with_link_handler(ui, "link_click_test", link_md, &p, |u| {
+                    clicked_urls.push(u.to_string());
+                });
+            });
+        },
+    );
+    out2.textures_delta.clear();
+
+    // Frame 3: pointer release on link triggers click callback.
+    let mut out3 = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 120.0),
+            )),
+            events: vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..RawInput::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                render_markdown_with_link_handler(ui, "link_click_test", link_md, &p, |u| {
+                    clicked_urls.push(u.to_string());
+                });
+            });
+        },
+    );
+    out3.textures_delta.clear();
+
+    assert_eq!(
+        clicked_urls,
+        vec!["https://github.com/obeduri/hostmagic-rust/releases/tag/v1.4.1".to_string()]
+    );
 }

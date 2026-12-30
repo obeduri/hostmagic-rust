@@ -67,6 +67,41 @@ pub struct StartTunnelRequest<'a> {
     pub desired_slug: Option<&'a str>,
     pub bearer_token: &'a str,
     pub api_base_url: &'a str,
+    pub force_api_base_for_public_urls: bool,
+}
+
+fn build_direct_cloudflare_urls(origin_url: &str) -> (String, String, String) {
+    let base = origin_url.trim().trim_end_matches('/');
+    let callback = format!("{base}/api/auth/callback");
+    (base.to_string(), callback.clone(), callback)
+}
+
+async fn wait_for_tunnel_dns(origin_url: &str, timeout: Duration) {
+    let Ok(parsed) = url::Url::parse(origin_url) else {
+        return;
+    };
+    let Some(host) = parsed.host_str().map(str::to_string) else {
+        return;
+    };
+
+    // Give Cloudflare's authoritative DNS a brief head start before the first OS lookup
+    // so the local resolver doesn't negative-cache NXDOMAIN on millisecond 0.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut attempt: u32 = 0;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(mut addrs) = tokio::net::lookup_host((host.as_str(), 443)).await
+            && addrs.next().is_some()
+        {
+            return;
+        }
+        attempt += 1;
+        if attempt == 3 || attempt == 7 {
+            let _ = crate::dns::flush_dns_cache().await;
+        }
+        tokio::time::sleep(Duration::from_millis(750)).await;
+    }
 }
 
 impl TunnelManager {
@@ -90,6 +125,7 @@ impl TunnelManager {
             desired_slug,
             bearer_token,
             api_base_url,
+            force_api_base_for_public_urls: _,
         } = req;
         let key = app_id.trim().to_ascii_lowercase();
         // Stop any existing tunnel for this app cleanly before starting a new one
@@ -156,16 +192,23 @@ impl TunnelManager {
             .ok_or_else(|| anyhow!("cloudflared stderr was not captured"))?;
 
         let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+        let (reg_tx, reg_rx) = tokio::sync::oneshot::channel::<()>();
         let url_re = Regex::new(r"https://[a-z0-9-]+\.trycloudflare\.com").unwrap();
 
         let stderr_task = tokio::spawn(async move {
-            let mut tx_opt = Some(url_tx);
+            let mut url_tx_opt = Some(url_tx);
+            let mut reg_tx_opt = Some(reg_tx);
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(m) = url_re.find(&line)
-                    && let Some(tx) = tx_opt.take()
+                    && let Some(tx) = url_tx_opt.take()
                 {
                     let _ = tx.send(m.as_str().to_string());
+                }
+                if line.contains("Registered tunnel connection")
+                    && let Some(tx) = reg_tx_opt.take()
+                {
+                    let _ = tx.send(());
                 }
             }
         });
@@ -188,44 +231,43 @@ impl TunnelManager {
             }
         };
 
-        let api = TunnelApiClient::new(api_base_url)?;
+        // Wait for cloudflared to register its edge connection and for the trycloudflare.com
+        // DNS record to propagate before surfacing the URL (avoids Windows/browser NXDOMAIN
+        // negative-caching ERR_NAME_NOT_RESOLVED when opened immediately).
+        let _ = tokio::time::timeout(Duration::from_secs(15), reg_rx).await;
+        wait_for_tunnel_dns(&origin_url, Duration::from_secs(15)).await;
+
+        let api = TunnelApiClient::new(api_base_url).ok();
         let path_hash = hash_project_path(project_path);
 
-        let start_resp = match api
-            .start_tunnel(
-                bearer_token,
-                app_name,
-                &path_hash,
-                local_port,
-                &origin_url,
-                desired_slug,
-            )
-            .await
+        // Best-effort registration with the HostMagic dashboard so active Cloudflare URLs
+        // show up in the web dashboard, without blocking or failing the tunnel itself.
+        let slug = if let Some(ref client) = api
+            && !bearer_token.trim().is_empty()
         {
-            Ok(r) => r,
-            Err(err) => {
-                stderr_task.abort();
-                #[cfg(target_os = "windows")]
-                if let Some(h) = job_handle {
-                    terminate_tunnel_job_object(h);
+            match client
+                .start_tunnel(
+                    bearer_token,
+                    app_name,
+                    &path_hash,
+                    local_port,
+                    &origin_url,
+                    desired_slug,
+                )
+                .await
+            {
+                Ok(r) => r.slug,
+                Err(err) => {
+                    tracing::warn!("Dashboard tunnel registration skipped: {err:#}");
+                    key.clone()
                 }
-                if let Some(p) = pid {
-                    terminate_process(p).await;
-                }
-                let _ = child.kill().await;
-                return Err(err);
             }
+        } else {
+            key.clone()
         };
 
-        let slug = start_resp.slug.clone();
-        let public_url = start_resp.public_url.clone();
-        let oauth_callback_url = start_resp.oauth_callback_base.clone();
-        let auth_v5_callback_url = start_resp.auth_v5_callback_base.unwrap_or_else(|| {
-            format!(
-                "{}/api/auth/callback",
-                api_base_url.trim().trim_end_matches('/')
-            )
-        });
+        let (public_url, oauth_callback_url, auth_v5_callback_url) =
+            build_direct_cloudflare_urls(&origin_url);
 
         let child_arc = Arc::new(AsyncMutex::new(child));
         let hb_slug = slug.clone();
@@ -249,7 +291,10 @@ impl TunnelManager {
                         break;
                     }
                 }
-                if let Err(err) = hb_api.heartbeat(&hb_token, &hb_slug).await {
+                if let Some(ref client) = hb_api
+                    && !hb_token.trim().is_empty()
+                    && let Err(err) = client.heartbeat(&hb_token, &hb_slug).await
+                {
                     tracing::warn!("Tunnel heartbeat failed for {}: {err:#}", hb_slug);
                 }
             }
@@ -385,5 +430,25 @@ fn terminate_tunnel_job_object(raw_handle: usize) {
         let h = raw_handle as HANDLE;
         let _ = TerminateJobObject(h, 1);
         let _ = CloseHandle(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_direct_cloudflare_tunnel_url_and_callbacks() {
+        let (public_url, v4, v5) =
+            build_direct_cloudflare_urls("https://happy-cat-1234.trycloudflare.com/");
+        assert_eq!(public_url, "https://happy-cat-1234.trycloudflare.com");
+        assert_eq!(
+            v4,
+            "https://happy-cat-1234.trycloudflare.com/api/auth/callback"
+        );
+        assert_eq!(
+            v5,
+            "https://happy-cat-1234.trycloudflare.com/api/auth/callback"
+        );
     }
 }
